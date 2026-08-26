@@ -6,6 +6,17 @@ import { api } from "@/lib/client";
 import { inputStyle, kColor, kSoft, labelStyle, tabStyle } from "@/lib/ui";
 import { PageHead } from "@/components/ui/Bits";
 
+function EmailConfigNotice() {
+  const [ok, setOk] = useState<boolean | null>(null);
+  useEffect(() => {
+    api<{ data?: { emailConfigured?: boolean } }>("/api/v1/bootstrap")
+      .then((r) => setOk(Boolean(r.data?.emailConfigured)))
+      .catch(() => setOk(null));
+  }, []);
+  if (ok !== false) return null;
+  return <div style={{ background: "var(--warn-soft)", color: "var(--warn)", padding: 12, borderRadius: 10, fontWeight: 700 }}>Email notifications are not configured.</div>;
+}
+
 const STEPS = [
   ["Add website", "Enter the basics so we know which site to watch."],
   ["Enter website details", "Tell us the URL, a friendly name, and which client it belongs to."],
@@ -25,21 +36,37 @@ export function ConnectView() {
   const [client, setClient] = useState("");
   const [token, setToken] = useState("");
   const [siteId, setSiteId] = useState("");
+  const [publicId, setPublicId] = useState("");
+  const [ingest, setIngest] = useState("");
+  const [verify, setVerify] = useState<Record<string, { ok: boolean; detail: string }> | null>(null);
+  const [connected, setConnected] = useState<boolean | null>(null);
   const [error, setError] = useState("");
+
+  async function copy(v: string) {
+    await navigator.clipboard.writeText(v);
+  }
 
   async function next() {
     setError("");
     try {
       if (step === 2) {
-        const r = await api<{ data: { website: { id: string }; token: string } }>("/api/v1/websites", {
+        const r = await api<{ data: { website: { id: string }; token: string; sitePublicId?: string; ingestUrl?: string } }>("/api/v1/websites", {
           method: "POST",
           body: JSON.stringify({ url, name, clientName: client }),
         });
         setSiteId(r.data.website.id);
         setToken(r.data.token);
+        setPublicId(r.data.sitePublicId || "");
+        setIngest(r.data.ingestUrl || `${window.location.origin}/api/v1/agent/ingest`);
       }
       if (step === 5 && siteId) {
-        await api("/api/v1/websites", { method: "PATCH", body: JSON.stringify({ id: siteId, verify: true }) });
+        const r = await api<{ connected?: boolean; checks?: Record<string, { ok: boolean; detail: string }> }>("/api/v1/websites", { method: "PATCH", body: JSON.stringify({ id: siteId, verify: true }) });
+        setVerify(r.checks || null);
+        setConnected(Boolean(r.connected));
+        if (!r.connected) {
+          setError(Object.values(r.checks || {}).find((c) => !c.ok)?.detail || "Verification did not succeed yet.");
+          return;
+        }
       }
       if (step === 6 && siteId) {
         await api("/api/v1/websites", { method: "PATCH", body: JSON.stringify({ id: siteId, scan: true }) });
@@ -83,12 +110,46 @@ export function ConnectView() {
           </div>
         )}
         {step === 3 && (
-          <p style={{ color: "var(--muted)", marginBottom: 22 }}>Install the Web Solution Monitoring Agent plugin on WordPress, then continue. No administrator passwords are stored here.</p>
+          <div style={{ color: "var(--muted)", marginBottom: 22 }}>
+            <p>Install the Web Solution Monitoring Agent on WordPress (zip or single-file plugin), then enter the credentials from the next step. No administrator passwords are stored here.</p>
+            <p style={{ fontSize: 13 }}>External HTTP/SSL/DNS monitoring starts after the first scheduled check even without the plugin. Internal users, logins, file integrity and malware require the agent.</p>
+          </div>
         )}
         {step === 4 && (
-          <div style={{ background: "var(--surface-2)", borderRadius: 12, padding: 16, marginBottom: 22 }}>
-            <div style={{ fontSize: 12, fontWeight: 700, color: "var(--muted)", marginBottom: 6 }}>Site-specific API token (no passwords stored)</div>
-            <div style={{ fontFamily: "'Space Mono',monospace", fontSize: 13, wordBreak: "break-all" }}>{token || "Token is created when you enter website details."}</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 12, marginBottom: 22 }}>
+            {[
+              ["Site ID", publicId],
+              ["API Token", token],
+              ["Ingest URL", ingest],
+            ].map(([label, value]) => (
+              <div key={label} style={{ background: "var(--surface-2)", borderRadius: 12, padding: 14 }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: "var(--muted)", marginBottom: 6 }}>{label}</div>
+                <div style={{ fontFamily: "'Space Mono',monospace", fontSize: 13, wordBreak: "break-all" }}>{value || "Generated when you enter website details."}</div>
+                {value && <button type="button" onClick={() => copy(value)} style={{ marginTop: 8, background: "transparent", border: "none", color: "var(--accent)", font: "700 12px inherit", cursor: "pointer" }}>Copy</button>}
+              </div>
+            ))}
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button type="button" onClick={async () => {
+                const r = await api<{ token?: string }>("/api/v1/websites", { method: "PATCH", body: JSON.stringify({ id: siteId, regenerateToken: true }) });
+                if (r.token) setToken(r.token);
+              }} style={{ padding: "8px 12px", borderRadius: 9, border: "1px solid var(--border)", background: "var(--surface)", font: "700 12px inherit", cursor: "pointer" }}>Regenerate Token</button>
+              <button type="button" onClick={async () => { await api("/api/v1/websites", { method: "PATCH", body: JSON.stringify({ id: siteId, revokeToken: true }) }); setToken(""); }} style={{ padding: "8px 12px", borderRadius: 9, border: "1px solid var(--border)", background: "var(--surface)", font: "700 12px inherit", cursor: "pointer" }}>Revoke Token</button>
+              <button type="button" onClick={async () => {
+                const r = await api<{ connected?: boolean; checks?: Record<string, { ok: boolean; detail: string }> }>("/api/v1/websites", { method: "PATCH", body: JSON.stringify({ id: siteId, testConnection: true }) });
+                setVerify(r.checks || null);
+                setConnected(Boolean(r.connected));
+              }} style={{ padding: "8px 12px", borderRadius: 9, border: "1px solid var(--border)", background: "var(--surface)", font: "700 12px inherit", cursor: "pointer" }}>Test Connection</button>
+            </div>
+          </div>
+        )}
+        {(step === 5 || verify) && verify && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 18 }}>
+            {Object.entries(verify).map(([k, v]) => (
+              <div key={k} style={{ fontSize: 13 }}>
+                <strong>{k === "external" ? "External Check" : k === "agent" ? "Agent Connection" : k === "auth" ? "Authentication" : k === "websiteMatch" ? "Website Match" : "Last Heartbeat"}:</strong> {v.ok ? "✓ Passed" : "✕ Failed"} — {v.detail}
+              </div>
+            ))}
+            <div style={{ fontWeight: 800, color: connected ? "var(--ok)" : "var(--muted)" }}>Connection: {connected ? "CONNECTED" : "Not connected"}</div>
           </div>
         )}
         {step === 8 && (
@@ -117,6 +178,7 @@ export function EmailsView() {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20, animation: "fadeUp .4s ease" }}>
       <PageHead tour="emails-top" title="Email Alerts" sub="Simple, human-friendly emails sent automatically. Alerts are de-duplicated — one email per incident, plus a recovery notice when it's fixed." />
+      <EmailConfigNotice />
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(340px,1fr))", gap: 18 }}>
         {emails.map((e) => (
           <div key={e.subject} style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", overflow: "hidden" }}>
@@ -207,6 +269,9 @@ export function ReportsView() {
         <div style={{ flex: "1.4 1 380px", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 24, minWidth: 0 }}>
           <h2 style={{ margin: 0, fontSize: 20, fontWeight: 800 }}>{report?.name || "Website Health Report"}</h2>
           <p style={{ color: "var(--muted)" }}>{report?.summary}</p>
+          {"source" in (report || {}) && report && (
+            <p style={{ fontSize: 13, color: "var(--muted)" }}>Source: {(report as { source?: string }).source} · Last checked {(report as { lastChecked?: string }).lastChecked} · {(report as { limitations?: string }).limitations}</p>
+          )}
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(120px,1fr))", gap: 10, marginBottom: 20 }}>
             {(report?.metrics || []).map((m) => (
               <div key={m.label} style={{ background: kSoft(m.k), borderRadius: 12, padding: 14, textAlign: "center" }}>
@@ -224,11 +289,11 @@ export function ReportsView() {
             </div>
           ))}
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 16 }}>
-            <a href="/api/v1/reports?format=txt" style={{ padding: "11px 16px", borderRadius: 11, border: "none", background: "var(--accent)", color: "#fff", font: "700 14px inherit", textDecoration: "none" }}>Download PDF</a>
+            <a href="/api/v1/reports?format=txt" style={{ padding: "11px 16px", borderRadius: 11, border: "none", background: "var(--accent)", color: "#fff", font: "700 14px inherit", textDecoration: "none" }}>Download text</a>
             <a href="/api/v1/reports?format=csv" style={{ padding: "11px 16px", borderRadius: 11, border: "1px solid var(--border)", background: "var(--surface)", color: "var(--text)", font: "700 14px inherit", textDecoration: "none" }}>Export CSV</a>
             <a href="/api/v1/reports?format=xlsx" style={{ padding: "11px 16px", borderRadius: 11, border: "1px solid var(--border)", background: "var(--surface)", color: "var(--text)", font: "700 14px inherit", textDecoration: "none" }}>Excel</a>
           </div>
-          <p style={{ fontSize: 12, color: "var(--muted)", marginTop: 10 }}>PDF uses a printable text layout until a dedicated renderer is configured. CSV and Excel are generated from live data.</p>
+          <p style={{ fontSize: 12, color: "var(--muted)", marginTop: 10 }}>CSV and Excel are generated from live monitoring records. Text export is a printable layout (not a designed PDF).</p>
         </div>
       </div>
     </div>
@@ -291,12 +356,12 @@ export function CentersView() {
   const [sites, setSites] = useState<{ id: string; name: string; client: string; initial: string; statusLabel: string; k: string; sslLabel: string; domainLabel: string; hasProblem: boolean }[]>([]);
   useEffect(() => { api<{ data: typeof sites }>("/api/v1/websites").then((r) => setSites(r.data)); }, []);
   const defs: Record<string, { title: string; glyph: string; blurb: string; metric: (s: typeof sites[0]) => string }> = {
-    security: { title: "Security Center", glyph: "⛨", blurb: "Threats, file changes and suspicious activity across every site.", metric: (s) => (s.k === "crit" ? "Needs review" : "No threats") },
+    security: { title: "Security Center", glyph: "⛨", blurb: "Threats, file changes and suspicious activity from the WordPress agent.", metric: (s) => ((s as { agentMonitoring?: { label: string } }).agentMonitoring?.label === "Connected" ? (s.k === "crit" ? "Needs review" : "Agent connected") : "Requires Agent") },
     ssl: { title: "SSL Center", glyph: "🔒", blurb: "Secure-connection status and which certificates need renewing soon.", metric: (s) => s.sslLabel },
     domain: { title: "Domain Center", glyph: "🌐", blurb: "Renewal dates and connection health for every domain.", metric: (s) => s.domainLabel },
-    seo: { title: "SEO Center", glyph: "🔎", blurb: "How visible each website is to search engines.", metric: () => "Indexed" },
-    performance: { title: "Performance Center", glyph: "⚡", blurb: "Load speed and Core Web Vitals trends per website.", metric: () => "—" },
-    email: { title: "Email & SMTP Center", glyph: "✉", blurb: "Sending health, authentication (SPF/DKIM/DMARC) and delivery.", metric: () => "SPF·DKIM·DMARC" },
+    seo: { title: "SEO Center", glyph: "🔎", blurb: "Homepage HTML signals from the external monitor — not Search Console unless that integration is connected.", metric: (s) => s.hasProblem ? "Needs review" : "Checked" },
+    performance: { title: "Performance Center", glyph: "⚡", blurb: "HTTP server response time. PageSpeed scores appear only after a PSI scan.", metric: (s) => (s as { psiScore?: number | null; httpResponseMs?: number | null }).psiScore != null ? `PSI ${(s as { psiScore?: number }).psiScore}` : (s as { httpResponseMs?: number | null }).httpResponseMs != null ? `${(s as { httpResponseMs?: number }).httpResponseMs} ms` : "Not scanned" },
+    email: { title: "Email & SMTP Center", glyph: "✉", blurb: "MX is DNS. SMTP is a real mail-server connection test.", metric: (s) => (s as { smtpConnected?: boolean | null; mxHealthy?: boolean | null }).smtpConnected === true ? "SMTP connected" : (s as { mxHealthy?: boolean | null }).mxHealthy ? "MX healthy" : "Not configured" },
   };
   const d = defs[tab];
   return (

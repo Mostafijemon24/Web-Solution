@@ -262,7 +262,7 @@ export function SecurityView() {
                 <div style={{ marginTop: 8, fontSize: 12, fontWeight: 800 }}>{m.confidence}</div>
               </div>
             ))}
-            {malware.length === 0 && <div style={{ color: "var(--muted)" }}>No malware signals. Confidence is never overstated — confirmed only with clear evidence.</div>}
+            {malware.length === 0 && <div style={{ color: "var(--muted)" }}>No malware scan results yet. Status stays Not configured until the WordPress agent completes a scan — it is never assumed healthy.</div>}
           </div>
         )}
       </div>

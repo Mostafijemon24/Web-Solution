@@ -35,6 +35,8 @@ type Site = {
   sslLabel: string;
   domainLabel: string;
   hasProblem: boolean;
+  externalMonitoring?: { label: string; k: string };
+  agentMonitoring?: { label: string; k: string };
 };
 
 type Ren = {
@@ -111,6 +113,13 @@ export function DashboardView() {
               ? "No websites are connected yet. Add a website to start monitoring, protecting and managing your portfolio."
               : `Your websites are generally healthy — ${c.healthy} of ${c.total} are working normally. ${c.attention + c.critical} need attention, and ${c.critical} need it urgently.`}
           </p>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12 }}>
+            {data.sites.slice(0, 6).map((s) => (
+              <span key={s.id} style={{ fontSize: 12, fontWeight: 700, color: "var(--muted)", background: "var(--surface-2)", padding: "6px 10px", borderRadius: 20 }}>
+                {s.name}: External {s.externalMonitoring?.label || "Unknown"} · Agent {s.agentMonitoring?.label || "Not Connected"}
+              </span>
+            ))}
+          </div>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <span style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 700, color: "var(--ok)", background: "var(--ok-soft)", padding: "9px 13px", borderRadius: 20 }}>

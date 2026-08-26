@@ -78,7 +78,7 @@ export async function createOrganizationForOwner(userId: string, name: string) {
   await prisma.healthWeightConfig.create({ data: { organizationId: org.id } });
   await prisma.bruteForceConfig.create({ data: { organizationId: org.id } });
   const defaultIntegrations = [
-    { key: "wp", name: "WordPress Agent", kind: "Companion plugin", status: "connected" },
+    { key: "wp", name: "WordPress Agent", kind: "Companion plugin", status: "disconnected" },
     { key: "gsc", name: "Google Search Console", kind: "OAuth · Search data", status: "disconnected" },
     { key: "ga4", name: "Google Analytics 4", kind: "OAuth · Traffic", status: "disconnected" },
     { key: "psi", name: "PageSpeed Insights", kind: "Performance", status: "disconnected" },

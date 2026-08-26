@@ -1,6 +1,6 @@
 import { NotificationChannel, Prisma, Severity } from "@prisma/client";
 import { prisma } from "../db";
-import { env } from "../env";
+import { emailConfigured, env } from "../env";
 import { sendAlertEmail } from "../email/templates";
 
 const DEDUPE_MS = 30 * 60 * 1000;
@@ -55,6 +55,9 @@ export async function notifyOrg(opts: {
   });
 
   if (opts.email) {
+    if (!emailConfigured()) {
+      return { deduped: false, emailSkipped: true as const };
+    }
     const rules = await prisma.notificationRule.findMany({
       where: { organizationId: opts.organizationId, enabled: true },
     });

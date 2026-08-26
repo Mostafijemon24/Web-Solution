@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name: Web Solution Monitoring Agent
- * Description: Lightweight companion agent for the Web Solution platform. Reports health, users, file integrity and security events. Never stores WordPress admin passwords on Web Solution.
- * Version: 1.0.0
+ * Description: Authenticated telemetry for Web Solution — handshake, users, logins, file integrity and malware heuristics. Never stores WordPress admin passwords on Web Solution.
+ * Version: 1.1.0
  * Author: Web Solution
  */
 
@@ -10,15 +10,22 @@ if (!defined('ABSPATH')) exit;
 
 class Web_Solution_Agent {
   const OPTION = 'web_solution_agent';
+  const VERSION = '1.1.0';
 
   public static function init() {
     add_action('admin_menu', [__CLASS__, 'menu']);
     add_action('admin_init', [__CLASS__, 'register']);
+    add_action('update_option_' . self::OPTION, [__CLASS__, 'on_save'], 10, 2);
     add_action('wp_ajax_ws_heartbeat', [__CLASS__, 'ajax_heartbeat']);
-    if (!wp_next_scheduled('ws_agent_cron')) {
-      wp_schedule_event(time(), 'hourly', 'ws_agent_cron');
-    }
+    add_action('user_register', [__CLASS__, 'on_user_register'], 10, 1);
+    add_action('set_user_role', [__CLASS__, 'on_role'], 10, 3);
+    add_action('delete_user', [__CLASS__, 'on_delete_user'], 10, 1);
+    add_action('wp_login', [__CLASS__, 'on_login'], 10, 2);
+    add_action('wp_login_failed', [__CLASS__, 'on_login_failed'], 10, 1);
+    if (!wp_next_scheduled('ws_agent_cron')) wp_schedule_event(time(), 'hourly', 'ws_agent_cron');
+    if (!wp_next_scheduled('ws_agent_malware')) wp_schedule_event(time(), 'daily', 'ws_agent_malware');
     add_action('ws_agent_cron', [__CLASS__, 'heartbeat']);
+    add_action('ws_agent_malware', [__CLASS__, 'malware_scan']);
   }
 
   public static function menu() {
@@ -40,45 +47,202 @@ class Web_Solution_Agent {
   public static function page() {
     $o = self::opts();
     echo '<div class="wrap"><h1>Web Solution Monitoring Agent</h1>';
+    echo '<p>Paste the Ingest URL, Site ID and API token from the Web Solution connection wizard. Save to complete handshake.</p>';
     echo '<form method="post" action="options.php">';
     settings_fields(self::OPTION);
     echo '<table class="form-table">';
-    echo '<tr><th>Ingest URL</th><td><input class="regular-text" name="'.self::OPTION.'[endpoint]" value="'.esc_attr($o['endpoint']).'" placeholder="https://your-app/api/v1/agent/ingest"></td></tr>';
-    echo '<tr><th>Site ID</th><td><input class="regular-text" name="'.self::OPTION.'[site_id]" value="'.esc_attr($o['site_id']).'"></td></tr>';
+    echo '<tr><th>Ingest URL</th><td><input class="regular-text" name="'.self::OPTION.'[endpoint]" value="'.esc_attr($o['endpoint']).'" placeholder="https://websolution.avonixai.com/api/v1/agent/ingest"></td></tr>';
+    echo '<tr><th>Site ID</th><td><input class="regular-text" name="'.self::OPTION.'[site_id]" value="'.esc_attr($o['site_id']).'" placeholder="ws_..."></td></tr>';
     echo '<tr><th>API token</th><td><input class="regular-text" type="password" name="'.self::OPTION.'[token]" value="'.esc_attr($o['token']).'"></td></tr>';
     echo '</table>';
     submit_button('Save connection');
     echo '</form></div>';
   }
 
-  public static function heartbeat() {
+  public static function on_save($old, $new) {
+    self::post(['kind' => 'handshake', 'usersBaseline' => true, 'users' => self::users_payload()]);
+  }
+
+  public static function post($payload) {
     $o = self::opts();
-    if (!$o['endpoint'] || !$o['token']) return;
-    $users = get_users(['fields' => ['user_login', 'user_email', 'roles']]);
-    $payload = [
-      'kind' => 'heartbeat',
-      'pluginVersion' => '1.0.0',
-      'heartbeat' => true,
-      'users' => array_map(function ($u) {
-        return [
-          'username' => $u->user_login,
-          'email' => $u->user_email,
-          'role' => is_array($u->roles) ? implode(',', $u->roles) : (string) $u->roles,
-        ];
-      }, $users),
-      'files' => [
-        ['path' => 'wp-config.php', 'hash' => file_exists(ABSPATH.'wp-config.php') ? md5_file(ABSPATH.'wp-config.php') : ''],
-        ['path' => 'index.php', 'hash' => file_exists(ABSPATH.'index.php') ? md5_file(ABSPATH.'index.php') : ''],
-      ],
-    ];
-    wp_remote_post($o['endpoint'], [
+    if (!$o['endpoint'] || !$o['token'] || !$o['site_id']) return new WP_Error('ws_missing', 'Agent is not configured');
+    $payload = array_merge([
+      'siteId' => $o['site_id'],
+      'ts' => (int) round(microtime(true) * 1000),
+      'nonce' => wp_generate_uuid4(),
+      'pluginVersion' => self::VERSION,
+      'wpVersion' => get_bloginfo('version'),
+      'phpVersion' => PHP_VERSION,
+      'homeUrl' => home_url(),
+      'theme' => wp_get_theme()->get('Name'),
+    ], $payload);
+    return wp_remote_post($o['endpoint'], [
       'headers' => [
         'Authorization' => 'Bearer '.$o['token'],
         'Content-Type' => 'application/json',
       ],
       'body' => wp_json_encode($payload),
-      'timeout' => 12,
+      'timeout' => 20,
     ]);
+  }
+
+  public static function users_payload() {
+    $users = get_users(['fields' => ['ID', 'user_login', 'user_email', 'roles', 'user_registered']]);
+    return array_map(function ($u) {
+      return [
+        'wpUserId' => (string) $u->ID,
+        'username' => $u->user_login,
+        'email' => $u->user_email,
+        'role' => is_array($u->roles) ? implode(',', $u->roles) : (string) $u->roles,
+        'createdAt' => $u->user_registered,
+      ];
+    }, $users);
+  }
+
+  public static function heartbeat() {
+    $active = wp_get_active_and_valid_plugins();
+    $plugins = [];
+    foreach ($active as $file) {
+      $data = get_plugin_data($file, false, false);
+      $plugins[] = ['name' => $data['Name'] ?? basename($file), 'version' => $data['Version'] ?? '', 'active' => true];
+    }
+    self::post([
+      'kind' => 'heartbeat',
+      'heartbeat' => true,
+      'plugins' => $plugins,
+      'files' => self::file_payload(),
+      'users' => self::users_payload(),
+    ]);
+  }
+
+  public static function file_payload() {
+    $paths = [
+      'wp-config.php' => ABSPATH.'wp-config.php',
+      'index.php' => ABSPATH.'index.php',
+      '.htaccess' => ABSPATH.'.htaccess',
+    ];
+    foreach (['wp-admin', 'wp-includes'] as $dir) {
+      $root = ABSPATH.$dir;
+      if (!is_dir($root)) continue;
+      $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
+      $n = 0;
+      foreach ($it as $file) {
+        if (!$file->isFile()) continue;
+        $rel = str_replace(ABSPATH, '', $file->getPathname());
+        if (!preg_match('/\.(php|js|html?|htaccess)$/i', $rel)) continue;
+        if ($file->getSize() > 2000000) continue;
+        $paths[$rel] = $file->getPathname();
+        if (++$n > 400) break;
+      }
+    }
+    foreach (['wp-content/plugins', 'wp-content/themes', 'wp-content/mu-plugins'] as $dir) {
+      $root = ABSPATH.$dir;
+      if (!is_dir($root)) continue;
+      $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
+      $n = 0;
+      foreach ($it as $file) {
+        if (!$file->isFile() || $file->getSize() > 1500000) continue;
+        $rel = str_replace(ABSPATH, '', $file->getPathname());
+        if (!preg_match('/\.(php|js)$/i', $rel)) continue;
+        $paths[$rel] = $file->getPathname();
+        if (++$n > 250) break;
+      }
+    }
+    $out = [];
+    foreach ($paths as $rel => $abs) {
+      if (!file_exists($abs)) continue;
+      $out[] = ['path' => $rel, 'hash' => md5_file($abs), 'size' => filesize($abs), 'kind' => 'MODIFIED'];
+    }
+    return $out;
+  }
+
+  public static function malware_scan() {
+    $samples = [];
+    $scanned = 0;
+    $roots = [ABSPATH.'wp-content/uploads', ABSPATH.'wp-content/plugins', ABSPATH.'wp-content/themes'];
+    foreach ($roots as $root) {
+      if (!is_dir($root)) continue;
+      $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
+      foreach ($it as $file) {
+        if (!$file->isFile()) continue;
+        $rel = str_replace(ABSPATH, '', $file->getPathname());
+        if (!preg_match('/\.(php|phtml|js)$/i', $rel)) continue;
+        if ($file->getSize() > 400000) continue;
+        $scanned++;
+        $content = @file_get_contents($file->getPathname(), false, null, 0, 80000);
+        if ($content === false) continue;
+        if (preg_match('/eval\s*\(\s*base64_decode|gzinflate\s*\(\s*base64_decode|FilesMan|c99shell|assert\s*\(\s*\$_|system\s*\(\s*\$_/i', $content) || preg_match('#wp-content/uploads/.+\.php$#i', $rel)) {
+          $samples[] = ['path' => $rel, 'content' => $content];
+        }
+        if ($scanned > 300) break 2;
+      }
+    }
+    self::post([
+      'kind' => 'malware-scan',
+      'malwareScan' => [
+        'status' => 'Completed',
+        'filesScanned' => $scanned,
+        'threats' => count($samples),
+        'samples' => $samples,
+      ],
+    ]);
+  }
+
+  public static function on_user_register($user_id) {
+    $u = get_userdata($user_id);
+    if (!$u) return;
+    self::post(['kind' => 'user-event', 'userEvents' => [[
+      'type' => 'created',
+      'username' => $u->user_login,
+      'email' => $u->user_email,
+      'role' => implode(',', $u->roles),
+      'ip' => $_SERVER['REMOTE_ADDR'] ?? '',
+    ]]]);
+  }
+
+  public static function on_role($user_id, $role, $old) {
+    $u = get_userdata($user_id);
+    self::post(['kind' => 'user-event', 'userEvents' => [[
+      'type' => 'role',
+      'username' => $u ? $u->user_login : (string) $user_id,
+      'role' => $role,
+      'previousRole' => is_array($old) ? implode(',', $old) : (string) $old,
+    ]]]);
+  }
+
+  public static function on_delete_user($user_id) {
+    $u = get_userdata($user_id);
+    self::post(['kind' => 'user-event', 'userEvents' => [[
+      'type' => 'deleted',
+      'username' => $u ? $u->user_login : (string) $user_id,
+      'role' => $u ? implode(',', $u->roles) : '',
+    ]]]);
+  }
+
+  public static function on_login($user_login, $user) {
+    self::post(['kind' => 'login', 'loginEvents' => [[
+      'type' => 'Success',
+      'username' => $user_login,
+      'wpUserId' => (string) $user->ID,
+      'role' => implode(',', (array) $user->roles),
+      'ip' => $_SERVER['REMOTE_ADDR'] ?? '',
+      'userAgent' => $_SERVER['HTTP_USER_AGENT'] ?? '',
+    ]]]);
+  }
+
+  public static function on_login_failed($username) {
+    self::post(['kind' => 'login', 'loginEvents' => [[
+      'type' => 'Failed',
+      'username' => $username,
+      'ip' => $_SERVER['REMOTE_ADDR'] ?? '',
+      'userAgent' => $_SERVER['HTTP_USER_AGENT'] ?? '',
+    ]]]);
+  }
+
+  public static function ajax_heartbeat() {
+    if (!current_user_can('manage_options')) wp_die();
+    self::heartbeat();
+    wp_send_json_success(['ok' => true]);
   }
 }
 

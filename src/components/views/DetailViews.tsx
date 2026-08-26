@@ -34,6 +34,12 @@ export function WebsiteDetailView() {
             </span>
           </div>
           <p style={{ margin: "16px 0 0", fontSize: 17, fontWeight: 600, color: kColor(k) }}>{String(data.message)}</p>
+          {Boolean(data.layers) && (
+            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12, fontSize: 13, fontWeight: 700 }}>
+              <span>External {(data.layers as { external?: { label: string } }).external?.label}</span>
+              <span>Agent {(data.layers as { agent?: { label: string } }).agent?.label}</span>
+            </div>
+          )}
           {Boolean(data.hasProblem) && (
             <button onClick={() => router.push(`/problems/${id}`)} style={{ marginTop: 16, padding: "12px 18px", borderRadius: 12, border: "none", background: kColor(k), color: "#fff", font: "700 15px inherit", cursor: "pointer" }}>See what&apos;s wrong & how to fix it →</button>
           )}
@@ -69,14 +75,16 @@ export function WebsiteDetailView() {
               </div>
               <div style={{ fontSize: 13, fontWeight: 800, color: kColor(ck) }}>{c.statusLabel}</div>
               <div style={{ fontSize: 13, color: "var(--muted)", marginTop: 3 }}>{c.human}</div>
+              {(c as { source?: string }).source && <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>Source: {(c as { source?: string }).source}</div>}
             </div>
           );
         })}
       </div>
       <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 20 }}>
         <h3 style={{ margin: "0 0 6px", fontSize: 16, fontWeight: 800 }}>Hosting expiration</h3>
-        <p style={{ margin: "0 0 14px", fontSize: 13, color: "var(--muted)" }}>Enter a date from your hosting invoice. Manually entered dates are not independently verified.</p>
+        <p style={{ margin: "0 0 14px", fontSize: 13, color: "var(--muted)" }}>Enter a date from your hosting invoice. Manually entered dates are not independently verified. Scheduled alerts fire at 30, 14, 7 and 1 day.</p>
         <HostingForm websiteId={String(id)} />
+        <MaintenanceForm websiteId={String(id)} />
       </div>
       <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 20 }}>
         <button onClick={() => setTech((t) => !t)} style={{ display: "flex", width: "100%", background: "transparent", border: "none", color: "var(--text)", font: "800 16px inherit", cursor: "pointer" }}><span style={{ color: "var(--muted)", fontSize: 13, marginRight: 10 }}>{tech ? "▼" : "▶"}</span> Technical details <span style={{ marginLeft: "auto", fontSize: 12, fontWeight: 700, color: "var(--muted)" }}>for developers</span></button>
@@ -121,6 +129,40 @@ function HostingForm({ websiteId }: { websiteId: string }) {
       >
         Save hosting date
       </button>
+    </div>
+  );
+}
+
+function MaintenanceForm({ websiteId }: { websiteId: string }) {
+  const [until, setUntil] = useState("");
+  const [msg, setMsg] = useState("");
+  return (
+    <div style={{ marginTop: 18, paddingTop: 16, borderTop: "1px solid var(--border)" }}>
+      <h3 style={{ margin: "0 0 6px", fontSize: 16, fontWeight: 800 }}>Maintenance mode</h3>
+      <p style={{ margin: "0 0 10px", fontSize: 13, color: "var(--muted)" }}>Expected file and plugin updates will not raise critical file-integrity alerts until this time.</p>
+      {msg && <div style={{ marginBottom: 8, fontSize: 13, fontWeight: 700, color: "var(--ok)" }}>{msg}</div>}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        <input type="datetime-local" value={until} onChange={(e) => setUntil(e.target.value)} style={inputStyle} />
+        <button
+          onClick={async () => {
+            await api("/api/v1/websites", { method: "PATCH", body: JSON.stringify({ id: websiteId, maintenanceUntil: until ? new Date(until).toISOString() : null }) });
+            setMsg(until ? "Maintenance window saved." : "Maintenance cleared.");
+          }}
+          style={{ padding: "10px 16px", borderRadius: 11, border: "none", background: "var(--accent)", color: "#fff", font: "700 14px inherit", cursor: "pointer" }}
+        >
+          Save window
+        </button>
+        <button
+          onClick={async () => {
+            await api("/api/v1/websites", { method: "PATCH", body: JSON.stringify({ id: websiteId, maintenanceUntil: null }) });
+            setUntil("");
+            setMsg("Maintenance cleared. File changes will alert again.");
+          }}
+          style={{ padding: "10px 16px", borderRadius: 11, border: "1px solid var(--border)", background: "var(--surface)", font: "700 14px inherit", cursor: "pointer" }}
+        >
+          End maintenance
+        </button>
+      </div>
     </div>
   );
 }

@@ -15,13 +15,20 @@ export async function openOrUpdateIncident(opts: {
   severity: Severity;
   evidence?: Prisma.InputJsonValue;
 }) {
-  const existing = await prisma.incident.findFirst({
-    where: {
-      websiteId: opts.websiteId,
-      category: opts.category,
-      status: { in: [IncidentStatus.DETECTED, IncidentStatus.INVESTIGATING, IncidentStatus.ACKNOWLEDGED] },
-    },
-  });
+  const existing = opts.problemId
+    ? await prisma.incident.findFirst({
+        where: {
+          problemId: opts.problemId,
+          status: { in: [IncidentStatus.DETECTED, IncidentStatus.INVESTIGATING, IncidentStatus.ACKNOWLEDGED] },
+        },
+      })
+    : await prisma.incident.findFirst({
+        where: {
+          websiteId: opts.websiteId,
+          category: opts.category,
+          status: { in: [IncidentStatus.DETECTED, IncidentStatus.INVESTIGATING, IncidentStatus.ACKNOWLEDGED] },
+        },
+      });
   if (existing) {
     await prisma.incident.update({
       where: { id: existing.id },
@@ -61,8 +68,8 @@ export async function openOrUpdateIncident(opts: {
     site: site?.name,
     category: opts.severity === Severity.CRITICAL ? "Critical" : "Warning",
     severity: opts.severity,
-    href: `/incidents`,
-    fingerprint: `${opts.websiteId}:${opts.category}`,
+    href: `/problems/${opts.websiteId}`,
+    fingerprint: `${opts.websiteId}:${opts.problemId || opts.category}`,
     email: {
       subject: `${opts.severity === Severity.CRITICAL ? "🔴" : "⚠️"} ${opts.title} — ${site?.name}`,
       intro:
@@ -111,7 +118,7 @@ export async function recoverIncident(opts: {
     site: site?.name,
     category: "Resolved",
     severity: Severity.INFO,
-    href: `/incidents`,
+    href: `/problems/${opts.websiteId}`,
     email: {
       subject: `🟢 Website problem resolved — ${site?.name}`,
       intro: "Good news — a problem we alerted you about is now fixed.",

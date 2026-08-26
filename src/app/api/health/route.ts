@@ -16,6 +16,10 @@ export async function GET() {
   } catch {
     checks.database = "error";
   }
+  const { emailConfigured } = await import("@/lib/env");
+  checks.email = emailConfigured() ? "ok" : "skipped";
+  const latestJob = await prisma.monitorJob.findFirst({ orderBy: { createdAt: "desc" } }).catch(() => null);
+  checks.worker = latestJob ? "ok" : "skipped";
   const healthy = checks.app === "ok" && checks.database === "ok";
   return json(
     { status: healthy ? "ok" : "degraded", checks, time: new Date().toISOString() },

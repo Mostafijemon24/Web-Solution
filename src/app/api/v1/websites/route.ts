@@ -6,6 +6,12 @@ import { assertCan } from "@/lib/rbac";
 import { presentWebsite } from "@/lib/queries";
 import { randomToken, sha256, tokenPreview } from "@/lib/crypto";
 import { runWebsiteMonitor } from "@/lib/monitoring/engine";
+import { ingestUrl, verifyWebsiteConnection } from "@/lib/monitoring/verify";
+import { AgentConnectionStatus } from "@prisma/client";
+
+function newSitePublicId() {
+  return `ws_${randomToken(8).replace(/[^a-zA-Z0-9]/g, "").slice(0, 16).toUpperCase()}`;
+}
 
 const createSchema = z.object({
   url: z.string().min(3),
@@ -17,7 +23,7 @@ export async function GET() {
   return withTenant(async (tenant) => {
     const sites = await prisma.website.findMany({
       where: { organizationId: tenant.organization.id },
-      include: { certificate: true, domain: true, problems: { where: { open: true }, take: 1 }, connection: true },
+      include: { certificate: true, domain: true, problems: { where: { open: true }, take: 1 }, connection: true, performance: true, smtp: true },
       orderBy: { name: "asc" },
     });
     return { data: sites.map(presentWebsite) };
@@ -37,11 +43,13 @@ export async function POST(req: NextRequest) {
         url,
         clientName: body.clientName,
         status: "NOT_MONITORED",
+        expectedHost: new URL(url).hostname,
         connection: {
           create: {
-            sitePublicId: `site_${randomToken(8)}`,
+            sitePublicId: newSitePublicId(),
             tokenHash: sha256(token),
             tokenPreview: tokenPreview(token),
+            agentStatus: AgentConnectionStatus.NEVER_CONNECTED,
             connectStep: 1,
           },
         },
@@ -53,6 +61,7 @@ export async function POST(req: NextRequest) {
         website: presentWebsite(site),
         token,
         sitePublicId: site.connection?.sitePublicId,
+        ingestUrl: ingestUrl(),
         preview: site.connection?.tokenPreview,
       },
     };
@@ -70,6 +79,10 @@ export async function PATCH(req: NextRequest) {
         connectStep: z.number().optional(),
         verify: z.boolean().optional(),
         scan: z.boolean().optional(),
+        regenerateToken: z.boolean().optional(),
+        revokeToken: z.boolean().optional(),
+        testConnection: z.boolean().optional(),
+        maintenanceUntil: z.string().nullable().optional(),
       })
       .parse(await req.json());
     const site = await prisma.website.findFirst({
@@ -86,20 +99,40 @@ export async function PATCH(req: NextRequest) {
         clientName: body.clientName,
         monitoringPaused: body.paused,
         status: body.paused ? "PAUSED" : undefined,
+        maintenanceUntil: body.maintenanceUntil === null ? null : body.maintenanceUntil ? new Date(body.maintenanceUntil) : undefined,
       },
     });
     if (body.connectStep && site.connection) {
       await prisma.websiteConnection.update({ where: { websiteId: site.id }, data: { connectStep: body.connectStep } });
     }
-    if (body.verify && site.connection) {
+    if (body.revokeToken && site.connection) {
       await prisma.websiteConnection.update({
         where: { websiteId: site.id },
-        data: { verifiedAt: new Date(), lastHeartbeatAt: new Date() },
+        data: { revokedAt: new Date(), agentStatus: AgentConnectionStatus.DISCONNECTED, verifiedAt: null },
       });
-      await prisma.website.update({ where: { id: site.id }, data: { status: "HEALTHY" } });
+      return { ok: true, revoked: true };
+    }
+    if (body.regenerateToken && site.connection) {
+      const token = randomToken(32);
+      await prisma.websiteConnection.update({
+        where: { websiteId: site.id },
+        data: {
+          tokenHash: sha256(token),
+          tokenPreview: tokenPreview(token),
+          revokedAt: null,
+          verifiedAt: null,
+          handshakeAt: null,
+          agentStatus: AgentConnectionStatus.NEVER_CONNECTED,
+        },
+      });
+      return { ok: true, token, sitePublicId: site.connection.sitePublicId, ingestUrl: ingestUrl() };
+    }
+    if ((body.verify || body.testConnection) && site.connection) {
+      const result = await verifyWebsiteConnection(site.id);
+      return { ok: result.connected, ...result, ingestUrl: ingestUrl(), sitePublicId: site.connection.sitePublicId };
     }
     if (body.scan) {
-      await runWebsiteMonitor(site.id);
+      await runWebsiteMonitor(site.id, { includeSlow: true });
     }
     return { ok: true };
   });

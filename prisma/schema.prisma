@@ -96,6 +96,24 @@ enum DataSource {
   AGENT
 }
 
+enum AgentConnectionStatus {
+  NEVER_CONNECTED
+  CONNECTED
+  DEGRADED
+  DISCONNECTED
+  AUTH_FAILED
+  OUTDATED
+  STALE
+}
+
+enum JobStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+  RETRYING
+}
+
 enum SubscriptionStatus {
   TRIALING
   ACTIVE
@@ -255,6 +273,7 @@ model Organization {
   reports             Report[]
   healthWeights       HealthWeightConfig?
   bruteForceConfig    BruteForceConfig?
+  monitorConfig       OrgMonitorConfig?
   apiCredentials      ApiCredential[]
   webhooks            WebhookEndpoint[]
 }
@@ -352,6 +371,10 @@ model Website {
   healthScore    Int?
   lastCheckedAt  DateTime?
   lastSyncAt     DateTime?
+  consecutiveFail Int       @default(0)
+  consecutiveOk   Int       @default(0)
+  expectedHost    String?
+  maintenanceUntil DateTime?
   notes          String?
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
@@ -378,24 +401,36 @@ model Website {
   searchConsole   SearchConsoleSnapshot[]
   renewals        RenewalItem[]
   agentEvents     AgentEvent[]
+  dnsSnapshots    DnsSnapshot[]
+  redirectObs     RedirectObservation?
+  malwareScans    MalwareScan[]
+  monitorJobs     MonitorJob[]
 
   @@index([organizationId, status])
   @@index([organizationId, url])
 }
 
 model WebsiteConnection {
-  id               String    @id @default(cuid())
-  websiteId        String    @unique
-  sitePublicId     String    @unique
+  id               String                 @id @default(cuid())
+  websiteId        String                 @unique
+  sitePublicId     String                 @unique
   tokenHash        String
   tokenPreview     String
   pluginVersion    String?
+  wpVersion        String?
+  phpVersion       String?
+  themeName        String?
+  pluginsJson      Json?
+  agentStatus      AgentConnectionStatus  @default(NEVER_CONNECTED)
   lastHeartbeatAt  DateTime?
+  handshakeAt      DateTime?
   verifiedAt       DateTime?
+  usersBaselinedAt DateTime?
+  lastError        String?
   revokedAt        DateTime?
-  connectStep      Int       @default(1)
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
+  connectStep      Int                    @default(1)
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
 
   website Website @relation(fields: [websiteId], references: [id], onDelete: Cascade)
 }
@@ -514,8 +549,11 @@ model LoginEvent {
   websiteId String
   type      String
   username  String
+  wpUserId  String?
+  role      String?
   ip        String?
   country   String?
+  userAgent String?
   risk      String
   metadata  Json?
   createdAt DateTime @default(now())
@@ -548,6 +586,7 @@ model FileBaseline {
   websiteId String
   path      String
   hash      String
+  size      Int?
   mode      String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -558,16 +597,19 @@ model FileBaseline {
 }
 
 model FileChange {
-  id          String           @id @default(cuid())
-  websiteId   String
-  path        String
-  kind        FileChangeKind
-  hash        String?
+  id           String           @id @default(cuid())
+  websiteId    String
+  path         String
+  kind         FileChangeKind
+  hash         String?
   previousHash String?
-  review      FileChangeReview @default(PENDING)
-  maintenance Boolean          @default(false)
-  createdAt   DateTime         @default(now())
-  reviewedAt  DateTime?
+  prevSize     Int?
+  newSize      Int?
+  classification String?
+  review       FileChangeReview @default(PENDING)
+  maintenance  Boolean          @default(false)
+  createdAt    DateTime         @default(now())
+  reviewedAt   DateTime?
 
   website Website @relation(fields: [websiteId], references: [id], onDelete: Cascade)
 
@@ -591,17 +633,18 @@ model MalwareEvent {
 }
 
 model DomainRecord {
-  id           String     @id @default(cuid())
-  websiteId    String     @unique
-  domain       String
-  registrar    String?
-  expiresAt    DateTime?
-  autoRenew    Boolean?
-  status       String?
-  nameservers  String[]
-  source       DataSource @default(API)
+  id            String     @id @default(cuid())
+  websiteId     String     @unique
+  domain        String
+  registrar     String?
+  expiresAt     DateTime?
+  autoRenew     Boolean?
+  status        String?
+  nameservers   String[]
+  source        DataSource @default(API)
+  lastError     String?
   lastCheckedAt DateTime?
-  updatedAt    DateTime   @updatedAt
+  updatedAt     DateTime   @updatedAt
 
   website Website @relation(fields: [websiteId], references: [id], onDelete: Cascade)
 }
@@ -611,9 +654,11 @@ model CertificateRecord {
   websiteId     String     @unique
   issuer        String?
   subject       String?
+  validFrom     DateTime?
   expiresAt     DateTime?
   valid         Boolean    @default(true)
   mismatch      Boolean    @default(false)
+  tlsVersion    String?
   tlsIssue      String?
   source        DataSource @default(API)
   lastCheckedAt DateTime?
@@ -655,18 +700,23 @@ model RenewalItem {
 }
 
 model SmtpCheck {
-  id            String    @id @default(cuid())
-  websiteId     String    @unique
-  connected     Boolean   @default(false)
-  authOk        Boolean?
-  tlsOk         Boolean?
-  spf           String?
-  dkim          String?
-  dmarc         String?
-  mx            String[]
-  lastError     String?
-  lastCheckedAt DateTime?
-  updatedAt     DateTime  @updatedAt
+  id                     String    @id @default(cuid())
+  websiteId              String    @unique
+  mxHealthy              Boolean   @default(false)
+  smtpConnectOk          Boolean?
+  connected              Boolean   @default(false)
+  authOk                 Boolean?
+  tlsOk                  Boolean?
+  credentialsConfigured  Boolean   @default(false)
+  spf                    String?
+  dkim                   String?
+  dmarc                  String?
+  mx                     String[]
+  lastError              String?
+  lastCheckedAt          DateTime?
+  lastConnectAt          DateTime?
+  lastDeliveryAt         DateTime?
+  updatedAt              DateTime  @updatedAt
 
   website Website @relation(fields: [websiteId], references: [id], onDelete: Cascade)
 }
@@ -688,16 +738,23 @@ model SeoCheck {
 }
 
 model PerformanceCheck {
-  id            String    @id @default(cuid())
-  websiteId     String    @unique
-  ttfbMs        Int?
-  lcpMs         Int?
-  inpMs         Int?
-  cls           Float?
-  fcpMs         Int?
-  loadMs        Int?
-  lastCheckedAt DateTime?
-  updatedAt     DateTime  @updatedAt
+  id                 String    @id @default(cuid())
+  websiteId          String    @unique
+  ttfbMs             Int?
+  loadMs             Int?
+  lcpMs              Int?
+  inpMs              Int?
+  cls                Float?
+  fcpMs              Int?
+  psiPerformance     Int?
+  psiAccessibility   Int?
+  psiBestPractices   Int?
+  psiSeo             Int?
+  source             String    @default("http")
+  psiCapturedAt      DateTime?
+  lastCheckedAt      DateTime?
+  lastError          String?
+  updatedAt          DateTime  @updatedAt
 
   website Website @relation(fields: [websiteId], references: [id], onDelete: Cascade)
 }
@@ -879,6 +936,83 @@ model BruteForceConfig {
   longMinutes      Int    @default(30)
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+}
+
+model OrgMonitorConfig {
+  id                       String @id @default(cuid())
+  organizationId           String @unique
+  failThreshold            Int    @default(3)
+  recoverThreshold         Int    @default(3)
+  sslWarnDays              Int    @default(30)
+  sslCritDays              Int    @default(7)
+  domainWarnDays           Int    @default(30)
+  domainCritDays           Int    @default(7)
+  hostingWarnDays          Int    @default(30)
+  hostingCritDays          Int    @default(7)
+  agentStaleMinutes        Int    @default(15)
+  pagespeedIntervalHours   Int    @default(24)
+  smtpIntervalMinutes      Int    @default(30)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+}
+
+model MonitorJob {
+  id          String    @id @default(cuid())
+  websiteId   String?
+  kind        String
+  status      JobStatus @default(QUEUED)
+  startedAt   DateTime?
+  completedAt DateTime?
+  durationMs  Int?
+  error       String?
+  retryCount  Int       @default(0)
+  createdAt   DateTime  @default(now())
+
+  website Website? @relation(fields: [websiteId], references: [id], onDelete: Cascade)
+
+  @@index([kind, createdAt])
+  @@index([websiteId, createdAt])
+}
+
+model DnsSnapshot {
+  id        String   @id @default(cuid())
+  websiteId String
+  records   Json
+  createdAt DateTime @default(now())
+
+  website Website @relation(fields: [websiteId], references: [id], onDelete: Cascade)
+
+  @@index([websiteId, createdAt])
+}
+
+model RedirectObservation {
+  id            String   @id @default(cuid())
+  websiteId     String   @unique
+  originalUrl   String
+  finalUrl      String
+  chain         Json
+  hopCount      Int
+  loop          Boolean  @default(false)
+  external      Boolean  @default(false)
+  lastCheckedAt DateTime @default(now())
+
+  website Website @relation(fields: [websiteId], references: [id], onDelete: Cascade)
+}
+
+model MalwareScan {
+  id           String    @id @default(cuid())
+  websiteId    String
+  status       String
+  filesScanned Int       @default(0)
+  threats      Int       @default(0)
+  startedAt    DateTime?
+  completedAt  DateTime?
+  evidence     Json?
+  createdAt    DateTime  @default(now())
+
+  website Website @relation(fields: [websiteId], references: [id], onDelete: Cascade)
+
+  @@index([websiteId, createdAt])
 }
 
 model UserPreference {

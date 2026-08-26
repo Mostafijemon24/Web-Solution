@@ -1,142 +1,337 @@
 import { NextRequest } from "next/server";
+import { AgentConnectionStatus, FileChangeKind, Severity } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { json, HttpError, errorResponse } from "@/lib/http";
 import { sha256 } from "@/lib/crypto";
-import { Severity } from "@prisma/client";
 import { openOrUpdateIncident } from "@/lib/incidents/engine";
-import { notifyOrg } from "@/lib/notifications/engine";
 import { env } from "@/lib/env";
+import { expectedHostOf, isElevatedRole, loginRisk, replayTooOld, roleEscalation, bruteForceTriggered, classifyFilePath } from "@/lib/monitoring/classify";
+import { scanContent } from "@/lib/monitoring/malware";
 
 function agentAuth(req: NextRequest) {
-  const raw = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") || req.headers.get("x-agent-token") || "";
-  return raw;
+  return req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") || req.headers.get("x-agent-token") || "";
 }
 
-async function siteFromToken(token: string) {
+async function siteFromToken(token: string, siteId?: string) {
   if (!token) throw new HttpError(401, "Missing agent token");
   const conn = await prisma.websiteConnection.findFirst({
     where: { tokenHash: sha256(token), revokedAt: null },
     include: { website: true },
   });
   if (!conn) throw new HttpError(401, "Invalid agent token");
+  if (siteId && conn.sitePublicId !== siteId) {
+    await prisma.websiteConnection.update({
+      where: { id: conn.id },
+      data: { agentStatus: AgentConnectionStatus.AUTH_FAILED, lastError: "Site ID does not match this token." },
+    });
+    throw new HttpError(403, "Site ID does not match this token");
+  }
   return conn;
 }
 
+type AgentBody = {
+  kind?: string;
+  siteId?: string;
+  ts?: number;
+  nonce?: string;
+  pluginVersion?: string;
+  wpVersion?: string;
+  phpVersion?: string;
+  homeUrl?: string;
+  theme?: string;
+  plugins?: { name: string; version?: string; active?: boolean }[];
+  heartbeat?: boolean;
+  usersBaseline?: boolean;
+  users?: { username: string; email?: string; role: string; createdAt?: string; wpUserId?: string }[];
+  userEvents?: { type: "created" | "role" | "deleted"; username: string; email?: string; role: string; previousRole?: string; ip?: string }[];
+  loginEvents?: { type: string; username: string; ip?: string; country?: string; userAgent?: string; role?: string; wpUserId?: string }[];
+  files?: { path: string; hash: string; size?: number; kind?: string }[];
+  malware?: { finding: string; detail: string; confidence?: string; path?: string; indicator?: string }[];
+  malwareScan?: { status: string; filesScanned?: number; threats?: number; samples?: { path: string; content?: string }[] };
+  backups?: { kind: string; success: boolean; takenAt: string }[];
+  cron?: unknown;
+  db?: unknown;
+  errors?: unknown;
+};
+
 export async function POST(req: NextRequest) {
   try {
-    const conn = await siteFromToken(agentAuth(req));
-    const body = (await req.json()) as {
-      kind?: string;
-      pluginVersion?: string;
-      heartbeat?: boolean;
-      users?: { username: string; email?: string; role: string; createdAt?: string; ip?: string }[];
-      loginEvents?: { type: string; username: string; ip?: string; country?: string }[];
-      files?: { path: string; hash: string; kind?: string }[];
-      malware?: { finding: string; detail: string; confidence?: string; path?: string }[];
-      backups?: { kind: string; success: boolean; takenAt: string }[];
-      errors?: unknown;
-    };
+    const body = (await req.json()) as AgentBody;
+    if (body.ts && replayTooOld(body.ts)) throw new HttpError(401, "Stale agent request");
+    const conn = await siteFromToken(agentAuth(req), body.siteId);
+    const site = conn.website;
 
+    if (body.homeUrl) {
+      const reported = expectedHostOf(body.homeUrl);
+      const expected = expectedHostOf(site.url);
+      if (reported !== expected) {
+        await prisma.websiteConnection.update({
+          where: { id: conn.id },
+          data: { lastError: `Agent host ${reported} does not match ${expected}`, agentStatus: AgentConnectionStatus.DEGRADED },
+        });
+        throw new HttpError(403, "Website URL does not match this Site ID");
+      }
+    }
+
+    const handshake = body.kind === "handshake" || body.kind === "heartbeat" || body.heartbeat;
     await prisma.websiteConnection.update({
       where: { id: conn.id },
       data: {
         lastHeartbeatAt: new Date(),
+        handshakeAt: conn.handshakeAt ?? (body.kind === "handshake" ? new Date() : conn.handshakeAt),
         pluginVersion: body.pluginVersion,
+        wpVersion: body.wpVersion,
+        phpVersion: body.phpVersion,
+        themeName: body.theme,
+        pluginsJson: body.plugins ? (body.plugins as object) : undefined,
+        agentStatus: AgentConnectionStatus.CONNECTED,
+        lastError: null,
+        verifiedAt: conn.verifiedAt ?? (body.kind === "handshake" ? new Date() : conn.verifiedAt),
       },
     });
     await prisma.website.update({ where: { id: conn.websiteId }, data: { lastSyncAt: new Date() } });
 
+    if (body.kind === "handshake") {
+      await prisma.websiteConnection.update({
+        where: { id: conn.id },
+        data: { handshakeAt: new Date(), verifiedAt: new Date(), agentStatus: AgentConnectionStatus.CONNECTED },
+      });
+    }
+
     if (body.users) {
-      for (const u of body.users) {
-        const existing = await prisma.monitoredUser.findUnique({
-          where: { websiteId_username: { websiteId: conn.websiteId, username: u.username } },
-        });
-        if (!existing) {
-          await prisma.monitoredUser.create({
-            data: {
+      const baselined = Boolean(conn.usersBaselinedAt) || body.usersBaseline === false;
+      if (!conn.usersBaselinedAt) {
+        for (const u of body.users) {
+          await prisma.monitoredUser.upsert({
+            where: { websiteId_username: { websiteId: conn.websiteId, username: u.username } },
+            create: {
               websiteId: conn.websiteId,
               username: u.username,
               email: u.email,
               role: u.role,
+              expected: true,
               createdOn: u.createdAt ? new Date(u.createdAt) : new Date(),
-              source: "agent",
-              metadata: { ip: u.ip },
+              source: "agent-baseline",
             },
+            update: { email: u.email, role: u.role, expected: true },
           });
-          const elevated = /admin|administrator|super/i.test(u.role);
+        }
+        await prisma.websiteConnection.update({ where: { id: conn.id }, data: { usersBaselinedAt: new Date() } });
+      } else if (baselined) {
+        /* heartbeat snapshot is informational after baseline; events come via userEvents */
+      }
+    }
+
+    if (body.userEvents) {
+      for (const ev of body.userEvents) {
+        if (ev.type === "created") {
+          await prisma.monitoredUser.upsert({
+            where: { websiteId_username: { websiteId: conn.websiteId, username: ev.username } },
+            create: {
+              websiteId: conn.websiteId,
+              username: ev.username,
+              email: ev.email,
+              role: ev.role,
+              expected: false,
+              createdOn: new Date(),
+              source: "agent-event",
+              metadata: { ip: ev.ip },
+            },
+            update: { role: ev.role, email: ev.email },
+          });
+          const elevated = isElevatedRole(ev.role);
           await openOrUpdateIncident({
-            organizationId: conn.website.organizationId,
+            organizationId: site.organizationId,
             websiteId: conn.websiteId,
             category: elevated ? "NewAdmin" : "NewUser",
             title: elevated
-              ? `A new administrator account was created (${u.username}).`
-              : `A new WordPress user was created (${u.username}).`,
+              ? `A new administrator account was created (${ev.username}).`
+              : `A new WordPress user was created (${ev.username}).`,
             severity: elevated ? Severity.CRITICAL : Severity.WARNING,
-            evidence: { username: u.username, email: u.email, role: u.role, ip: u.ip },
+            evidence: { username: ev.username, email: ev.email, role: ev.role, ip: ev.ip },
+          });
+        }
+        if (ev.type === "role") {
+          const prev = ev.previousRole || "";
+          const kind = roleEscalation(prev, ev.role);
+          await prisma.monitoredUser.updateMany({
+            where: { websiteId: conn.websiteId, username: ev.username },
+            data: { role: ev.role },
+          });
+          if (kind === "NEW_ADMIN" || kind === "ESCALATION") {
+            await openOrUpdateIncident({
+              organizationId: site.organizationId,
+              websiteId: conn.websiteId,
+              category: kind === "NEW_ADMIN" ? "NewAdmin" : "RoleEscalation",
+              title:
+                kind === "NEW_ADMIN"
+                  ? `${ev.username} was promoted to administrator.`
+                  : `${ev.username} gained a higher WordPress role (${prev} → ${ev.role}).`,
+              severity: Severity.CRITICAL,
+              evidence: { username: ev.username, previousRole: prev, role: ev.role },
+            });
+          }
+        }
+        if (ev.type === "deleted") {
+          await prisma.monitoredUser.deleteMany({ where: { websiteId: conn.websiteId, username: ev.username } });
+          await openOrUpdateIncident({
+            organizationId: site.organizationId,
+            websiteId: conn.websiteId,
+            category: "UserDeleted",
+            title: `WordPress user ${ev.username} was deleted.`,
+            severity: isElevatedRole(ev.role) ? Severity.IMPORTANT : Severity.WARNING,
+            evidence: { username: ev.username, role: ev.role },
           });
         }
       }
     }
 
     if (body.loginEvents) {
-      const cfg = await prisma.bruteForceConfig.findUnique({ where: { organizationId: conn.website.organizationId } });
+      const cfg = await prisma.bruteForceConfig.findUnique({ where: { organizationId: site.organizationId } });
+      const shortMin = cfg?.shortMinutes || env().BF_WINDOW_SHORT_MINUTES;
+      const shortCount = cfg?.shortCount || env().BF_THRESHOLD_SHORT;
       for (const e of body.loginEvents) {
+        const recentIps = await prisma.loginEvent.findMany({
+          where: { websiteId: conn.websiteId, username: e.username, type: "Success" },
+          orderBy: { createdAt: "desc" },
+          take: 20,
+          select: { ip: true },
+        });
+        const newIp = Boolean(e.ip) && !recentIps.some((r) => r.ip === e.ip);
+        const failedInWindow = await prisma.loginEvent.count({
+          where: {
+            websiteId: conn.websiteId,
+            type: "Failed",
+            createdAt: { gte: new Date(Date.now() - shortMin * 60 * 1000) },
+          },
+        });
+        const followedFailures = e.type === "Success" && failedInWindow > 0;
+        const risk = loginRisk({ type: e.type, failedInWindow, newIp, followedFailures });
         await prisma.loginEvent.create({
           data: {
             websiteId: conn.websiteId,
             type: e.type,
             username: e.username,
+            wpUserId: e.wpUserId,
+            role: e.role,
             ip: e.ip,
             country: e.country,
-            risk: e.type === "Failed" ? "High" : "Low",
+            userAgent: e.userAgent,
+            risk: risk.risk,
+            metadata: { reasons: risk.reasons },
           },
         });
+        if (risk.risk === "High" || risk.risk === "Critical") {
+          await openOrUpdateIncident({
+            organizationId: site.organizationId,
+            websiteId: conn.websiteId,
+            category: "SuspiciousLogin",
+            title: `Suspicious login activity for ${e.username} (${risk.risk}).`,
+            severity: risk.risk === "Critical" ? Severity.CRITICAL : Severity.IMPORTANT,
+            evidence: { username: e.username, ip: e.ip, reasons: risk.reasons },
+          });
+        }
       }
       const failed = await prisma.loginEvent.count({
         where: {
           websiteId: conn.websiteId,
           type: "Failed",
-          createdAt: { gte: new Date(Date.now() - (cfg?.shortMinutes || env().BF_WINDOW_SHORT_MINUTES) * 60 * 1000) },
+          createdAt: { gte: new Date(Date.now() - shortMin * 60 * 1000) },
         },
       });
-      if (failed >= (cfg?.shortCount || env().BF_THRESHOLD_SHORT)) {
+      if (bruteForceTriggered(failed, shortCount)) {
         await openOrUpdateIncident({
-          organizationId: conn.website.organizationId,
+          organizationId: site.organizationId,
           websiteId: conn.websiteId,
           category: "BruteForce",
           title: `Brute-force pattern detected — ${failed} failed attempts.`,
           severity: Severity.CRITICAL,
-          evidence: { failed, windowMinutes: cfg?.shortMinutes || env().BF_WINDOW_SHORT_MINUTES },
+          evidence: { failed, windowMinutes: shortMin },
         });
       }
     }
 
+    const maintenance = site.maintenanceUntil && site.maintenanceUntil > new Date();
     if (body.files) {
+      const existingCount = await prisma.fileBaseline.count({ where: { websiteId: conn.websiteId } });
+      const establishing = existingCount === 0;
       for (const f of body.files) {
+        const kind = (f.kind || "MODIFIED").toUpperCase();
+        if (establishing && kind !== "DELETED") {
+          await prisma.fileBaseline.create({
+            data: { websiteId: conn.websiteId, path: f.path, hash: f.hash, size: f.size },
+          });
+          continue;
+        }
         const baseline = await prisma.fileBaseline.findUnique({
           where: { websiteId_path: { websiteId: conn.websiteId, path: f.path } },
         });
-        if (!baseline) {
-          await prisma.fileBaseline.create({ data: { websiteId: conn.websiteId, path: f.path, hash: f.hash } });
-        } else if (baseline.hash !== f.hash) {
+        if (!baseline && kind !== "DELETED") {
+          await prisma.fileBaseline.create({
+            data: { websiteId: conn.websiteId, path: f.path, hash: f.hash, size: f.size },
+          });
+          continue;
+        }
+        if (kind === "DELETED" || (baseline && baseline.hash !== f.hash)) {
           await prisma.fileChange.create({
             data: {
               websiteId: conn.websiteId,
               path: f.path,
-              kind: "MODIFIED",
+              kind: (kind === "CREATED" ? FileChangeKind.CREATED : kind === "DELETED" ? FileChangeKind.DELETED : FileChangeKind.MODIFIED),
               hash: f.hash,
-              previousHash: baseline.hash,
+              previousHash: baseline?.hash,
+              prevSize: baseline?.size,
+              newSize: f.size,
+              classification: classifyFilePath(f.path),
+              maintenance: Boolean(maintenance),
             },
           });
-          await openOrUpdateIncident({
-            organizationId: conn.website.organizationId,
-            websiteId: conn.websiteId,
-            category: "FileIntegrity",
-            title: `Unexpected file change detected (${f.path}).`,
-            severity: /wp-config|\.htaccess|index\.php/i.test(f.path) ? Severity.CRITICAL : Severity.IMPORTANT,
-            evidence: { path: f.path, hash: f.hash },
-          });
+          if (!maintenance) {
+            await openOrUpdateIncident({
+              organizationId: site.organizationId,
+              websiteId: conn.websiteId,
+              category: "FileIntegrity",
+              title: `Unexpected file change detected (${f.path}).`,
+              severity: classifyFilePath(f.path) === "critical" ? Severity.CRITICAL : Severity.IMPORTANT,
+              evidence: { path: f.path, hash: f.hash, previousHash: baseline?.hash, kind },
+            });
+          }
         }
+      }
+    }
+
+    if (body.malwareScan?.samples) {
+      const hits = body.malwareScan.samples.flatMap((s) => (s.content ? scanContent(s.path, s.content) : []));
+      await prisma.malwareScan.create({
+        data: {
+          websiteId: conn.websiteId,
+          status: hits.length ? "Threat Detected" : "Completed",
+          filesScanned: body.malwareScan.filesScanned || body.malwareScan.samples.length,
+          threats: hits.length,
+          startedAt: new Date(),
+          completedAt: new Date(),
+          evidence: hits as object,
+        },
+      });
+      for (const m of hits) {
+        await prisma.malwareEvent.create({
+          data: {
+            websiteId: conn.websiteId,
+            finding: m.finding,
+            detail: m.detail,
+            confidence: m.confidence,
+            indicator: m.indicator,
+            path: m.path,
+          },
+        });
+        await openOrUpdateIncident({
+          organizationId: site.organizationId,
+          websiteId: conn.websiteId,
+          category: "Malware",
+          title: m.finding,
+          severity: m.confidence === "CONFIRMED" || m.confidence === "HIGH_CONFIDENCE" ? Severity.CRITICAL : Severity.WARNING,
+          evidence: { detail: m.detail, path: m.path, confidence: m.confidence },
+        });
       }
     }
 
@@ -148,11 +343,12 @@ export async function POST(req: NextRequest) {
             finding: m.finding,
             detail: m.detail,
             confidence: (m.confidence as "POSSIBLE") || "POSSIBLE",
+            indicator: m.indicator,
             path: m.path,
           },
         });
         await openOrUpdateIncident({
-          organizationId: conn.website.organizationId,
+          organizationId: site.organizationId,
           websiteId: conn.websiteId,
           category: "Malware",
           title: m.finding,
@@ -165,18 +361,13 @@ export async function POST(req: NextRequest) {
     if (body.backups) {
       for (const b of body.backups) {
         await prisma.backupRecord.create({
-          data: {
-            websiteId: conn.websiteId,
-            kind: b.kind,
-            success: b.success,
-            takenAt: new Date(b.takenAt),
-          },
+          data: { websiteId: conn.websiteId, kind: b.kind, success: b.success, takenAt: new Date(b.takenAt) },
         });
       }
     }
 
     await prisma.agentEvent.create({
-      data: { websiteId: conn.websiteId, kind: body.kind || "heartbeat", payload: body as object },
+      data: { websiteId: conn.websiteId, kind: body.kind || (handshake ? "heartbeat" : "event"), payload: { ...body, malwareScan: body.malwareScan ? { status: body.malwareScan.status, filesScanned: body.malwareScan.filesScanned } : undefined } as object },
     });
 
     return json({ ok: true, siteId: conn.sitePublicId });

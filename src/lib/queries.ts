@@ -3,6 +3,9 @@ import { prisma } from "./db";
 import { TenantContext } from "./auth";
 import { band, daysUntil } from "./health/score";
 import { roleLabel } from "./rbac";
+import { emailConfigured } from "./env";
+import { agentDisplay, displayStatus } from "./monitoring/status";
+import { pagespeedConfigured } from "./monitoring/pagespeed";
 import { PLAN_CATALOG } from "./billing/provider";
 
 function initial(name: string) {
@@ -75,6 +78,8 @@ export async function loadShell(tenant: TenantContext) {
     theme: pref?.theme || "light",
     roleView: pref?.roleView || (tenant.membership.role === Role.VIEWER ? "client" : "admin"),
     googleOAuth: Boolean(process.env.GOOGLE_CLIENT_ID),
+    emailConfigured: emailConfigured(),
+    pagespeedConfigured: pagespeedConfigured(),
     profile: {
       bio: user?.bio,
       phone: user?.phone,
@@ -95,6 +100,8 @@ export async function loadDashboard(tenant: TenantContext) {
       domain: true,
       problems: { where: { open: true }, orderBy: { detectedAt: "desc" }, take: 1 },
       connection: true,
+      smtp: true,
+      performance: true,
     },
     orderBy: { name: "asc" },
   });
@@ -172,15 +179,34 @@ export function presentWebsite(s: {
   status: string;
   healthScore: number | null;
   lastCheckedAt: Date | null;
-  certificate?: { expiresAt: Date | null } | null;
-  domain?: { expiresAt: Date | null } | null;
+  certificate?: { expiresAt: Date | null; lastCheckedAt?: Date | null; valid?: boolean } | null;
+  domain?: { expiresAt: Date | null; lastCheckedAt?: Date | null; lastError?: string | null } | null;
   problems?: { title: string; severity: string; id: string }[];
-  connection?: { verifiedAt: Date | null } | null;
+  connection?: {
+    verifiedAt: Date | null;
+    lastHeartbeatAt?: Date | null;
+    agentStatus?: string | null;
+    sitePublicId?: string;
+    tokenPreview?: string;
+    pluginVersion?: string | null;
+  } | null;
+  smtp?: { mxHealthy?: boolean; smtpConnectOk?: boolean | null; lastCheckedAt?: Date | null } | null;
+  performance?: { ttfbMs?: number | null; psiPerformance?: number | null; source?: string | null; lastCheckedAt?: Date | null; lastError?: string | null } | null;
 }) {
   const meta = statusMeta(s.status);
   const sslDays = daysUntil(s.certificate?.expiresAt);
   const domainDays = daysUntil(s.domain?.expiresAt);
   const problem = s.problems?.[0];
+  const external = displayStatus({
+    configured: true,
+    lastChecked: s.lastCheckedAt,
+    ok: s.status === "NOT_MONITORED" || s.status === "PAUSED" ? null : s.status !== "CRITICAL",
+    warning: s.status === "ATTENTION" || s.status === "IMPORTANT",
+  });
+  const agent = agentDisplay({
+    status: s.connection?.agentStatus || "NEVER_CONNECTED",
+    lastHeartbeatAt: s.connection?.lastHeartbeatAt,
+  });
   return {
     id: s.id,
     name: s.name,
@@ -195,10 +221,25 @@ export function presentWebsite(s: {
     scoreText: s.healthScore == null ? "—" : String(s.healthScore),
     lastChecked: s.lastCheckedAt ? timeAgo(s.lastCheckedAt) : "—",
     message: problem?.title || meta.msg,
-    sslLabel: sslDays == null ? (s.status === "NOT_MONITORED" ? "—" : "valid") : `${sslDays} days`,
-    domainLabel: domainDays == null ? (s.status === "NOT_MONITORED" ? "—" : "Healthy") : `${domainDays} days`,
+    sslLabel:
+      !s.certificate?.lastCheckedAt && sslDays == null
+        ? "Unknown"
+        : sslDays == null
+          ? "Not verified"
+          : `${sslDays} days`,
+    domainLabel: s.domain?.lastError && !s.domain.expiresAt ? "Could not verify" : domainDays == null ? "Unknown" : `${domainDays} days`,
     hasProblem: Boolean(problem),
     problemId: problem?.id,
+    externalMonitoring: external,
+    agentMonitoring: agent,
+    httpResponseMs: s.performance?.ttfbMs ?? null,
+    psiScore: s.performance?.psiPerformance ?? null,
+    psiSource: s.performance?.source || "http",
+    mxHealthy: s.smtp?.mxHealthy ?? null,
+    smtpConnected: s.smtp?.smtpConnectOk ?? null,
+    sitePublicId: s.connection?.sitePublicId,
+    tokenPreview: s.connection?.tokenPreview,
+    pluginVersion: s.connection?.pluginVersion,
   };
 }
 
