@@ -33,8 +33,8 @@ export function middleware(req: NextRequest) {
   }
   const session = req.cookies.get("ws_session")?.value;
   if (!session) {
-    const url = req.nextUrl.clone();
-    url.pathname = "/login";
+    const origin = process.env.APP_URL || req.nextUrl.origin;
+    const url = new URL("/login", origin);
     url.searchParams.set("next", pathname);
     return NextResponse.redirect(url);
   }
