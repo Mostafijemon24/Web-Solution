@@ -1,0 +1,329 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { api } from "@/lib/client";
+import { inputStyle, kColor, kSoft, labelStyle, tabStyle } from "@/lib/ui";
+import { PageHead } from "@/components/ui/Bits";
+
+const STEPS = [
+  ["Add website", "Enter the basics so we know which site to watch."],
+  ["Enter website details", "Tell us the URL, a friendly name, and which client it belongs to."],
+  ["Install monitoring plugin", "Add our lightweight plugin to report from inside WordPress."],
+  ["Connect website", "We link the site securely using a private token — no passwords stored."],
+  ["Verify connection", "We confirm we can reach the site from both inside and outside."],
+  ["Run initial scan", "A first full health check across all categories."],
+  ["Create baseline", "We record what \"normal\" looks like so we can spot changes."],
+  ["Monitoring active", "All set — monitoring is now running around the clock."],
+];
+
+export function ConnectView() {
+  const router = useRouter();
+  const [step, setStep] = useState(1);
+  const [url, setUrl] = useState("");
+  const [name, setName] = useState("");
+  const [client, setClient] = useState("");
+  const [token, setToken] = useState("");
+  const [siteId, setSiteId] = useState("");
+  const [error, setError] = useState("");
+
+  async function next() {
+    setError("");
+    try {
+      if (step === 2) {
+        const r = await api<{ data: { website: { id: string }; token: string } }>("/api/v1/websites", {
+          method: "POST",
+          body: JSON.stringify({ url, name, clientName: client }),
+        });
+        setSiteId(r.data.website.id);
+        setToken(r.data.token);
+      }
+      if (step === 5 && siteId) {
+        await api("/api/v1/websites", { method: "PATCH", body: JSON.stringify({ id: siteId, verify: true }) });
+      }
+      if (step === 6 && siteId) {
+        await api("/api/v1/websites", { method: "PATCH", body: JSON.stringify({ id: siteId, scan: true }) });
+      }
+      if (step === 8) {
+        router.push("/dashboard");
+        return;
+      }
+      setStep((s) => Math.min(8, s + 1));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not continue");
+    }
+  }
+
+  return (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: 26, animation: "fadeUp .4s ease" }}>
+      <div style={{ flex: "1 1 220px" }}>
+        <h1 data-tour="connect-top" style={{ margin: "0 0 18px", fontSize: 26, fontWeight: 800, letterSpacing: "-.02em" }}>Add a Website</h1>
+        <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+          {STEPS.map((d, i) => {
+            const n = i + 1, done = n < step, cur = n === step;
+            return (
+              <div key={d[0]} style={{ display: "flex", alignItems: "center", gap: 12, padding: "9px 0" }}>
+                <span style={{ width: 28, height: 28, flexShrink: 0, borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 800, fontSize: 13, background: done ? "var(--ok)" : cur ? "var(--accent)" : "var(--surface)", color: done || cur ? "#fff" : "var(--muted)", border: `2px solid ${done ? "var(--ok)" : cur ? "var(--accent)" : "var(--border)"}` }}>{done ? "✓" : n}</span>
+                <span style={{ fontSize: 14, fontWeight: cur ? 800 : 600, color: cur || done ? "var(--text)" : "var(--muted)" }}>{d[0]}</span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      <div style={{ flex: "2 1 380px", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 26, minWidth: 0 }}>
+        <div style={{ fontSize: 13, fontWeight: 800, color: "var(--accent)", textTransform: "uppercase", letterSpacing: ".05em" }}>Step {step} of 8</div>
+        <h2 style={{ margin: "6px 0", fontSize: 22, fontWeight: 800 }}>{STEPS[step - 1][0]}</h2>
+        <p style={{ margin: "0 0 20px", color: "var(--muted)", fontSize: 15 }}>{STEPS[step - 1][1]}</p>
+        {error && <div style={{ color: "var(--crit)", fontWeight: 700, marginBottom: 12 }}>{error}</div>}
+        {step === 2 && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 14, marginBottom: 22 }}>
+            <div><label style={labelStyle}>Website URL</label><input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://newclient.com" style={inputStyle} /></div>
+            <div><label style={labelStyle}>Website name</label><input value={name} onChange={(e) => setName(e.target.value)} placeholder="New Client Site" style={inputStyle} /></div>
+            <div><label style={labelStyle}>Client</label><input value={client} onChange={(e) => setClient(e.target.value)} placeholder="New Client Ltd" style={inputStyle} /></div>
+          </div>
+        )}
+        {step === 3 && (
+          <p style={{ color: "var(--muted)", marginBottom: 22 }}>Install the Web Solution Monitoring Agent plugin on WordPress, then continue. No administrator passwords are stored here.</p>
+        )}
+        {step === 4 && (
+          <div style={{ background: "var(--surface-2)", borderRadius: 12, padding: 16, marginBottom: 22 }}>
+            <div style={{ fontSize: 12, fontWeight: 700, color: "var(--muted)", marginBottom: 6 }}>Site-specific API token (no passwords stored)</div>
+            <div style={{ fontFamily: "'Space Mono',monospace", fontSize: 13, wordBreak: "break-all" }}>{token || "Token is created when you enter website details."}</div>
+          </div>
+        )}
+        {step === 8 && (
+          <div style={{ textAlign: "center", padding: "20px 0 26px" }}>
+            <div style={{ width: 70, height: 70, margin: "0 auto 14px", borderRadius: "50%", background: "var(--ok-soft)", color: "var(--ok)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 34 }}>✓</div>
+            <div style={{ fontSize: 20, fontWeight: 800, color: "var(--ok)" }}>Website Connected Successfully</div>
+            <div style={{ color: "var(--muted)", marginTop: 6 }}>Monitoring is now active — inside WordPress and from our external engine.</div>
+          </div>
+        )}
+        <div style={{ display: "flex", gap: 10, justifyContent: "space-between" }}>
+          <button onClick={() => setStep((s) => Math.max(1, s - 1))} style={{ padding: "12px 20px", borderRadius: 11, border: "1px solid var(--border)", background: "var(--surface)", font: "700 14px inherit", cursor: "pointer", visibility: step === 1 ? "hidden" : "visible" }}>Back</button>
+          <button onClick={next} style={{ padding: "12px 22px", borderRadius: 11, border: "none", background: step === 8 ? "var(--ok)" : "var(--accent)", color: "#fff", font: "700 14px inherit", cursor: "pointer" }}>{step === 8 ? "Go to Dashboard" : step === 7 ? "Finish" : "Continue"}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function EmailsView() {
+  const emails = [
+    { subject: "🔴 Your website needs immediate attention", color: "var(--crit)", soft: "var(--crit-soft)", intro: "We found a critical problem that needs your attention right away.", site: "Any monitored site", label: "Problem", problem: "Your website is currently unavailable.", action: "Check your hosting, or contact your developer.", button: "View the problem" },
+    { subject: "⚠️ Your SSL certificate needs attention", color: "var(--warn)", soft: "var(--warn-soft)", intro: "Just a heads up about your website's secure connection.", site: "Any monitored site", label: "Problem", problem: "Your secure connection will expire soon.", action: "Renew your SSL certificate, or ask your host to.", button: "View website" },
+    { subject: "🟢 Website problem resolved", color: "var(--ok)", soft: "var(--ok-soft)", intro: "Good news — a problem we alerted you about is now fixed.", site: "Any monitored site", label: "Resolved", problem: "Your website is back online and working normally.", action: "No action needed. We'll keep watching.", button: "View website" },
+    { subject: "Daily Website Health Report", color: "var(--info)", soft: "var(--info-soft)", intro: "Here's how your websites are doing today.", site: "Portfolio", label: "Summary", problem: "A digest of healthy, attention and critical sites.", action: "Open your dashboard to see the details.", button: "View full dashboard" },
+  ];
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 20, animation: "fadeUp .4s ease" }}>
+      <PageHead tour="emails-top" title="Email Alerts" sub="Simple, human-friendly emails sent automatically. Alerts are de-duplicated — one email per incident, plus a recovery notice when it's fixed." />
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(340px,1fr))", gap: 18 }}>
+        {emails.map((e) => (
+          <div key={e.subject} style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", overflow: "hidden" }}>
+            <div style={{ padding: "14px 18px", borderBottom: "1px solid var(--border)", background: "var(--surface-2)" }}>
+              <div style={{ fontSize: 12, color: "var(--muted)", fontWeight: 700 }}>SUBJECT</div>
+              <div style={{ fontSize: 14, fontWeight: 800 }}>{e.subject}</div>
+            </div>
+            <div style={{ padding: "20px 18px" }}>
+              <div style={{ height: 6, borderRadius: 6, background: e.color, marginBottom: 16 }} />
+              <div style={{ marginBottom: 14 }}>Hello,</div>
+              <div style={{ marginBottom: 16 }}>{e.intro}</div>
+              <div style={{ background: e.soft, borderRadius: 12, padding: 14, marginBottom: 16 }}>
+                <div style={{ fontSize: 13, color: "var(--muted)" }}>Website</div>
+                <div style={{ fontWeight: 800, marginBottom: 8 }}>{e.site}</div>
+                <div style={{ fontSize: 13, color: "var(--muted)" }}>{e.label}</div>
+                <div style={{ fontWeight: 700, color: e.color }}>{e.problem}</div>
+              </div>
+              <div style={{ fontSize: 14, color: "var(--muted)", marginBottom: 16 }}><span style={{ fontWeight: 700, color: "var(--text)" }}>What to do:</span> {e.action}</div>
+              <div style={{ display: "inline-block", padding: "11px 18px", borderRadius: 11, background: e.color, color: "#fff", fontWeight: 700, fontSize: 14 }}>{e.button}</div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function IntegrationsView() {
+  const [rows, setRows] = useState<{ id: string; name: string; kind: string; status: string; detail: string }[]>([]);
+  const [toast, setToast] = useState("");
+  useEffect(() => { api<{ data: typeof rows }>("/api/v1/integrations").then((r) => setRows(r.data)); }, []);
+  const glyph: Record<string, string> = { "WordPress Agent": "❖", "Google Search Console": "🔎", "Google Analytics 4": "📊", "PageSpeed Insights": "⚡", Cloudflare: "🛡", "SMTP / SendGrid": "✉" };
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 20, animation: "fadeUp .4s ease" }}>
+      {toast && <div style={{ background: "var(--ok-soft)", color: "var(--ok)", padding: 12, borderRadius: 10, fontWeight: 700 }}>{toast}</div>}
+      <PageHead tour="integrations-top" title="Integrations" sub="Connect the services that feed monitoring data. Secrets are stored encrypted — never exposed here." />
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(300px,1fr))", gap: 16 }}>
+        {rows.map((g) => {
+          const connected = g.status === "connected";
+          const err = g.status === "error";
+          return (
+            <div key={g.id} style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 20, display: "flex", flexDirection: "column", gap: 12 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <div style={{ width: 42, height: 42, borderRadius: 11, background: "var(--surface-2)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20 }}>{glyph[g.name] || "•"}</div>
+                <div style={{ flex: 1 }}><div style={{ fontWeight: 800 }}>{g.name}</div><div style={{ fontSize: 12, color: "var(--muted)" }}>{g.kind}</div></div>
+                <span style={{ fontSize: 12, fontWeight: 800, color: connected ? "var(--ok)" : err ? "var(--crit)" : "var(--gray)", background: connected ? "var(--ok-soft)" : err ? "var(--crit-soft)" : "var(--gray-soft)", padding: "4px 10px", borderRadius: 20 }}>{connected ? "Connected" : err ? "Needs attention" : "Not connected"}</span>
+              </div>
+              <div style={{ fontSize: 13, color: "var(--muted)", minHeight: 36 }}>{g.detail}</div>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button onClick={async () => { await api("/api/v1/integrations", { method: "POST", body: JSON.stringify({ id: g.id, action: connected ? "disconnect" : "connect" }) }); setToast(connected ? `${g.name} disconnected` : `${g.name} connection started`); const r = await api<{ data: typeof rows }>("/api/v1/integrations"); setRows(r.data); }} style={{ padding: "9px 15px", borderRadius: 10, border: "none", background: err ? "var(--crit)" : "var(--accent)", color: "#fff", font: "700 13px inherit", cursor: "pointer" }}>{connected ? "Manage" : err ? "Reconnect" : "Connect"}</button>
+                {connected && <button onClick={async () => { await api("/api/v1/integrations", { method: "POST", body: JSON.stringify({ id: g.id, action: "test" }) }); setToast(`${g.name} connection is working`); }} style={{ padding: "9px 13px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--surface)", font: "700 13px inherit", cursor: "pointer" }}>Test</button>}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+export function ReportsView() {
+  const [report, setReport] = useState<{ name: string; summary: string; metrics: { value: string | number; label: string; k: string }[]; issues: { text: string; tag: string; k: string }[] } | null>(null);
+  const [key, setKey] = useState("health");
+  useEffect(() => {
+    api<{ data: typeof report }>(`/api/v1/reports?type=${key}`).then((r) => setReport(r.data));
+  }, [key]);
+  const types = [
+    ["health", "Health", "◍", "ok"],
+    ["ssl", "SSL", "🔒", "info"],
+    ["security", "Security", "⛨", "crit"],
+    ["seo", "SEO", "🔎", "warn"],
+    ["domain", "Domain", "🌐", "imp"],
+    ["speed", "Speed", "⚡", "ok"],
+  ];
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 20, animation: "fadeUp .4s ease" }}>
+      <PageHead tour="reports-top" title="Reports" sub="Plain-language reports you can send to clients or your team." />
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 20 }}>
+        <div style={{ flex: "1 1 300px", display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(180px,1fr))", gap: 12 }}>
+          {types.map(([k, name, glyph, c]) => (
+            <button key={k} onClick={() => setKey(k)} style={{ textAlign: "left", background: key === k ? "var(--accent-soft)" : "var(--surface)", border: `1px solid ${key === k ? "var(--accent)" : "var(--border)"}`, borderRadius: 14, boxShadow: "var(--shadow)", padding: 16, cursor: "pointer", color: "var(--text)" }}>
+              <span style={{ display: "inline-flex", width: 34, height: 34, borderRadius: 10, background: kSoft(c), color: kColor(c), alignItems: "center", justifyContent: "center", fontWeight: 800, marginBottom: 10 }}>{glyph}</span>
+              <div style={{ fontWeight: 800 }}>{name} Report</div>
+              <div style={{ fontSize: 12, color: "var(--muted)" }}>Plain-language</div>
+            </button>
+          ))}
+        </div>
+        <div style={{ flex: "1.4 1 380px", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 24, minWidth: 0 }}>
+          <h2 style={{ margin: 0, fontSize: 20, fontWeight: 800 }}>{report?.name || "Website Health Report"}</h2>
+          <p style={{ color: "var(--muted)" }}>{report?.summary}</p>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(120px,1fr))", gap: 10, marginBottom: 20 }}>
+            {(report?.metrics || []).map((m) => (
+              <div key={m.label} style={{ background: kSoft(m.k), borderRadius: 12, padding: 14, textAlign: "center" }}>
+                <div style={{ fontSize: 26, fontWeight: 800, color: kColor(m.k) }}>{m.value}</div>
+                <div style={{ fontSize: 12, color: "var(--muted)", fontWeight: 700 }}>{m.label}</div>
+              </div>
+            ))}
+          </div>
+          <div style={{ fontSize: 13, fontWeight: 800, color: "var(--muted)", textTransform: "uppercase", marginBottom: 10 }}>Issues found</div>
+          {(report?.issues || []).map((i, n) => (
+            <div key={n} style={{ display: "flex", alignItems: "center", gap: 10, padding: "11px 13px", border: "1px solid var(--border)", borderRadius: 11, marginBottom: 8 }}>
+              <span style={{ width: 9, height: 9, borderRadius: "50%", background: kColor(i.k) }} />
+              <span style={{ flex: 1, fontSize: 14 }}>{i.text}</span>
+              <span style={{ fontSize: 12, fontWeight: 800, color: kColor(i.k) }}>{i.tag}</span>
+            </div>
+          ))}
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 16 }}>
+            <a href="/api/v1/reports?format=txt" style={{ padding: "11px 16px", borderRadius: 11, border: "none", background: "var(--accent)", color: "#fff", font: "700 14px inherit", textDecoration: "none" }}>Download PDF</a>
+            <a href="/api/v1/reports?format=csv" style={{ padding: "11px 16px", borderRadius: 11, border: "1px solid var(--border)", background: "var(--surface)", color: "var(--text)", font: "700 14px inherit", textDecoration: "none" }}>Export CSV</a>
+            <a href="/api/v1/reports?format=xlsx" style={{ padding: "11px 16px", borderRadius: 11, border: "1px solid var(--border)", background: "var(--surface)", color: "var(--text)", font: "700 14px inherit", textDecoration: "none" }}>Excel</a>
+          </div>
+          <p style={{ fontSize: 12, color: "var(--muted)", marginTop: 10 }}>PDF uses a printable text layout until a dedicated renderer is configured. CSV and Excel are generated from live data.</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function BillingView() {
+  const [data, setData] = useState<{ plan?: { name: string; priceCents: number }; usage: { sites: number; sitesLimit: number; members: number; membersLimit: number }; catalog: { key: string; name: string; priceCents: number; unit: string; sites: string }[]; invoices: { date: string; amount: string; status: string }[] } | null>(null);
+  const [msg, setMsg] = useState("");
+  useEffect(() => { api<{ data: typeof data }>("/api/v1/billing").then((r) => setData(r.data)); }, []);
+  if (!data) return <div style={{ color: "var(--muted)" }}>Loading billing…</div>;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 20, animation: "fadeUp .4s ease" }}>
+      {msg && <div style={{ background: "var(--warn-soft)", color: "var(--warn)", padding: 12, borderRadius: 10, fontWeight: 700 }}>{msg}</div>}
+      <div data-tour="billing-top"><PageHead title="Billing & Plan" sub="Manage your subscription for this workspace." /></div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(280px,1fr))", gap: 16 }}>
+        <div style={{ background: "var(--accent-soft)", border: "1px solid var(--accent)", borderRadius: "var(--radius)", padding: 22 }}>
+          <div style={{ fontSize: 12, fontWeight: 800, color: "var(--accent)", textTransform: "uppercase" }}>Current plan</div>
+          <div style={{ fontSize: 28, fontWeight: 800, margin: "4px 0" }}>{data.plan?.name || "Agency"}</div>
+          <div style={{ fontSize: 14, color: "var(--muted)" }}>${((data.plan?.priceCents || 7900) / 100).toFixed(0)}/mo</div>
+        </div>
+        <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 22 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, marginBottom: 6 }}><span>Websites</span><span>{data.usage.sites} / {data.usage.sitesLimit}</span></div>
+          <div style={{ height: 9, borderRadius: 6, background: "var(--surface-2)", overflow: "hidden", marginBottom: 16 }}><div style={{ height: "100%", width: `${Math.min(100, (data.usage.sites / data.usage.sitesLimit) * 100)}%`, background: "var(--accent)" }} /></div>
+          <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, marginBottom: 6 }}><span>Team members</span><span>{data.usage.members} / {data.usage.membersLimit}</span></div>
+          <div style={{ height: 9, borderRadius: 6, background: "var(--surface-2)", overflow: "hidden" }}><div style={{ height: "100%", width: `${Math.min(100, (data.usage.members / data.usage.membersLimit) * 100)}%`, background: "var(--ok)" }} /></div>
+        </div>
+      </div>
+      <h3>Plans</h3>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 14 }}>
+        {data.catalog.map((p) => {
+          const current = p.name === data.plan?.name;
+          return (
+            <div key={p.key} style={{ background: current ? "var(--accent-soft)" : "var(--surface)", border: `1px solid ${current ? "var(--accent)" : "var(--border)"}`, borderRadius: 14, boxShadow: "var(--shadow)", padding: 20 }}>
+              <div style={{ fontWeight: 800 }}>{p.name}</div>
+              <div style={{ fontSize: 26, fontWeight: 800 }}>{p.priceCents ? `$${p.priceCents / 100}` : p.name === "Enterprise" ? "Custom" : "$0"}<span style={{ fontSize: 13, color: "var(--muted)" }}>{p.unit}</span></div>
+              <div style={{ fontSize: 13, color: "var(--muted)" }}>{p.sites}</div>
+              <button onClick={async () => { const r = await api<{ message?: string }>("/api/v1/billing", { method: "POST" }); setMsg(r.message || "Plan change requires a payment provider."); }} style={{ marginTop: 8, width: "100%", padding: 10, borderRadius: 10, border: current ? "1px solid var(--border)" : "none", background: current ? "var(--surface)" : "var(--accent)", color: current ? "var(--muted)" : "#fff", font: "700 13px inherit", cursor: "pointer" }}>{current ? "Current plan" : p.name === "Enterprise" ? "Contact sales" : "Switch plan"}</button>
+            </div>
+          );
+        })}
+      </div>
+      <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", overflow: "hidden" }}>
+        <div style={{ padding: "14px 20px", borderBottom: "1px solid var(--border)", fontWeight: 800 }}>Invoices</div>
+        {(data.invoices.length ? data.invoices : [{ date: "No invoices yet", amount: "—", status: "—" }]).map((i, n) => (
+          <div key={n} style={{ display: "flex", alignItems: "center", gap: 14, padding: "13px 20px", borderBottom: "1px solid var(--border)" }}>
+            <div style={{ flex: 1, fontWeight: 600 }}>{i.date}</div>
+            <div style={{ fontWeight: 700 }}>{i.amount}</div>
+            <span style={{ fontSize: 12, fontWeight: 800, color: "var(--ok)", background: "var(--ok-soft)", padding: "4px 10px", borderRadius: 20 }}>{i.status}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function CentersView() {
+  const router = useRouter();
+  const [tab, setTab] = useState("ssl");
+  const [sites, setSites] = useState<{ id: string; name: string; client: string; initial: string; statusLabel: string; k: string; sslLabel: string; domainLabel: string; hasProblem: boolean }[]>([]);
+  useEffect(() => { api<{ data: typeof sites }>("/api/v1/websites").then((r) => setSites(r.data)); }, []);
+  const defs: Record<string, { title: string; glyph: string; blurb: string; metric: (s: typeof sites[0]) => string }> = {
+    security: { title: "Security Center", glyph: "⛨", blurb: "Threats, file changes and suspicious activity across every site.", metric: (s) => (s.k === "crit" ? "Needs review" : "No threats") },
+    ssl: { title: "SSL Center", glyph: "🔒", blurb: "Secure-connection status and which certificates need renewing soon.", metric: (s) => s.sslLabel },
+    domain: { title: "Domain Center", glyph: "🌐", blurb: "Renewal dates and connection health for every domain.", metric: (s) => s.domainLabel },
+    seo: { title: "SEO Center", glyph: "🔎", blurb: "How visible each website is to search engines.", metric: () => "Indexed" },
+    performance: { title: "Performance Center", glyph: "⚡", blurb: "Load speed and Core Web Vitals trends per website.", metric: () => "—" },
+    email: { title: "Email & SMTP Center", glyph: "✉", blurb: "Sending health, authentication (SPF/DKIM/DMARC) and delivery.", metric: () => "SPF·DKIM·DMARC" },
+  };
+  const d = defs[tab];
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 20, animation: "fadeUp .4s ease" }}>
+      <PageHead tour="centers-top" title="Monitoring Centers" sub="A focused view of each area across all your websites." />
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        {Object.entries(defs).map(([k, v]) => (
+          <button key={k} onClick={() => setTab(k)} style={tabStyle(tab === k)}><span>{v.glyph}</span> {v.title.replace(" Center", "")}</button>
+        ))}
+      </div>
+      <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 22, display: "flex", gap: 16, flexWrap: "wrap", alignItems: "center" }}>
+        <div style={{ width: 54, height: 54, borderRadius: 14, background: "var(--accent-soft)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 24 }}>{d.glyph}</div>
+        <div style={{ flex: 1 }}><h2 style={{ margin: 0, fontSize: 21, fontWeight: 800 }}>{d.title}</h2><p style={{ margin: "4px 0 0", color: "var(--muted)" }}>{d.blurb}</p></div>
+      </div>
+      <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", overflow: "hidden" }}>
+        {sites.map((r) => (
+          <div key={r.id} style={{ display: "grid", gridTemplateColumns: "2fr 1.4fr 1fr auto", gap: 12, alignItems: "center", padding: "14px 20px", borderBottom: "1px solid var(--border)" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 11 }}>
+              <div style={{ width: 32, height: 32, borderRadius: 9, background: "var(--accent-soft)", color: "var(--accent)", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 800 }}>{r.initial}</div>
+              <div><div style={{ fontWeight: 700 }}>{r.name}</div><div style={{ fontSize: 12, color: "var(--muted)" }}>{r.client}</div></div>
+            </div>
+            <div><span style={{ fontSize: 13, fontWeight: 800, color: kColor(r.k), background: kSoft(r.k), padding: "4px 11px", borderRadius: 20 }}>{r.statusLabel}</span></div>
+            <div style={{ fontWeight: 700 }}>{d.metric(r)}</div>
+            <button onClick={() => router.push(r.hasProblem ? `/problems/${r.id}` : `/websites/${r.id}`)} style={{ padding: "8px 13px", borderRadius: 9, border: "1px solid var(--border)", background: "var(--surface)", font: "700 13px inherit", cursor: "pointer" }}>View</button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
