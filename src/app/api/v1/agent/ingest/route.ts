@@ -9,8 +9,13 @@ import { expectedHostOf, isElevatedRole, loginRisk, replayTooOld, roleEscalation
 import { scanContent, scanStatus, scannerVersion } from "@/lib/monitoring/malware";
 import { FindingSeverity } from "@prisma/client";
 
-function agentAuth(req: NextRequest) {
-  return req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") || req.headers.get("x-agent-token") || "";
+function agentAuth(req: NextRequest, bodyToken?: string) {
+  return (
+    req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ||
+    req.headers.get("x-agent-token") ||
+    (bodyToken && bodyToken.trim()) ||
+    ""
+  );
 }
 
 async function siteFromToken(token: string, siteId?: string) {
@@ -57,9 +62,9 @@ type AgentBody = {
 
 export async function POST(req: NextRequest) {
   try {
-    const body = (await req.json()) as AgentBody;
+    const body = (await req.json()) as AgentBody & { token?: string };
     if (body.ts && replayTooOld(body.ts)) throw new HttpError(401, "Stale agent request");
-    const conn = await siteFromToken(agentAuth(req), body.siteId);
+    const conn = await siteFromToken(agentAuth(req, body.token), body.siteId);
     const site = conn.website;
 
     if (body.homeUrl) {
@@ -395,8 +400,9 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    const { token: _omitToken, ...safeBody } = body;
     await prisma.agentEvent.create({
-      data: { websiteId: conn.websiteId, kind: body.kind || (handshake ? "heartbeat" : "event"), payload: { ...body, malwareScan: body.malwareScan ? { status: body.malwareScan.status, filesScanned: body.malwareScan.filesScanned } : undefined } as object },
+      data: { websiteId: conn.websiteId, kind: body.kind || (handshake ? "heartbeat" : "event"), payload: { ...safeBody, malwareScan: body.malwareScan ? { status: body.malwareScan.status, filesScanned: body.malwareScan.filesScanned } : undefined } as object },
     });
 
     return json({ ok: true, siteId: conn.sitePublicId });

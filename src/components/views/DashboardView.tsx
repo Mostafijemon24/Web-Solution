@@ -296,7 +296,7 @@ export function DashboardView() {
                 </div>
                 <span style={{ flexShrink: 0, fontSize: 12, fontWeight: 800, color: kColor(a.k), background: "var(--surface)", border: "1px solid var(--border)", padding: "3px 9px", borderRadius: 20 }}>{a.statusLabel}</span>
                 <button onClick={() => router.push(a.hasProblem ? `/problems/${a.id}` : `/websites/${a.id}`)} style={{ flexShrink: 0, padding: "8px 13px", borderRadius: 10, border: "none", background: kColor(a.k), color: "#fff", font: "700 13px inherit", cursor: "pointer" }}>
-                  {a.k === "crit" && a.message.toLowerCase().includes("security") ? "Investigate" : "View Problem"}
+                  {a.hasProblem ? "View Problem" : "View Website"}
                 </button>
               </div>
             ))}

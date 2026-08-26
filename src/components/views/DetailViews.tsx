@@ -45,6 +45,20 @@ export function WebsiteDetailView() {
           {Boolean(data.hasProblem) && (
             <button onClick={() => router.push(`/problems/${id}`)} style={{ marginTop: 16, padding: "12px 18px", borderRadius: 12, border: "none", background: kColor(k), color: "#fff", font: "700 15px inherit", cursor: "pointer" }}>See what&apos;s wrong & how to fix it →</button>
           )}
+          <button
+            onClick={async () => {
+              if (!window.confirm(`Delete ${String(data.name)}? This cannot be undone.`)) return;
+              try {
+                await api(`/api/v1/websites?id=${encodeURIComponent(String(id))}`, { method: "DELETE" });
+                router.push("/websites");
+              } catch (e) {
+                window.alert(e instanceof Error ? e.message : "Could not delete website");
+              }
+            }}
+            style={{ marginTop: 12, padding: "10px 14px", borderRadius: 11, border: "1px solid var(--border)", background: "var(--surface)", color: "var(--crit)", font: "700 13px inherit", cursor: "pointer" }}
+          >
+            Delete website
+          </button>
         </div>
         <div data-tour="det-score" style={{ flex: "1 1 260px", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 20, textAlign: "center" }}>
           <div style={{ fontSize: 13, fontWeight: 800, color: "var(--muted)", textTransform: "uppercase" }}>Health Score</div>
@@ -246,16 +260,70 @@ export function ProblemView() {
   const router = useRouter();
   const [inc, setInc] = useState<Record<string, unknown> | null>(null);
   const [tech, setTech] = useState(false);
+  const [error, setError] = useState("");
+  const [empty, setEmpty] = useState(false);
   useEffect(() => {
-    api<{ data: Record<string, unknown>[] }>("/api/v1/incidents?filter=All").then((r) => {
-      const row = r.data.find((i) => i.websiteId === id) || r.data[0];
-      setInc(row || null);
-    });
+    let cancelled = false;
+    (async () => {
+      try {
+        const incRes = await api<{ data: Record<string, unknown>[] }>("/api/v1/incidents?filter=All");
+        const match = incRes.data.find((i) => i.websiteId === id || i.id === id || i.problemId === id);
+        if (cancelled) return;
+        if (match) {
+          setInc(match);
+          return;
+        }
+        const siteRes = await api<{ data: { name?: string; message?: string; client?: string; hasProblem?: boolean } }>(`/api/v1/websites/detail?id=${id}`).catch(() => null);
+        if (cancelled) return;
+        if (siteRes?.data) {
+          setInc({
+            id,
+            websiteId: id,
+            site: siteRes.data.name,
+            title: siteRes.data.message || "This website needs review",
+            meaning: "There is no open incident record. Open the website page for status, or delete the site if plugin setup was not finished.",
+            action: "Open the website detail page. If the WordPress agent is not connected, finish plugin setup or delete this site.",
+            who: "You",
+            detected: "—",
+            severity: "WARNING",
+            status: "DETECTED",
+            publicId: siteRes.data.client || "",
+            synthetic: true,
+          });
+          return;
+        }
+        setEmpty(true);
+      } catch (e) {
+        if (!cancelled) setError(e instanceof Error ? e.message : "Could not load this problem.");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [id]);
+  if (error) {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <button onClick={() => router.push("/attention")} style={{ alignSelf: "flex-start", background: "transparent", border: "none", color: "var(--muted)", font: "700 14px inherit", cursor: "pointer" }}>← Back</button>
+        <div style={{ color: "var(--crit)", fontWeight: 700 }}>{error}</div>
+      </div>
+    );
+  }
+  if (empty) {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        <button onClick={() => router.push("/attention")} style={{ alignSelf: "flex-start", background: "transparent", border: "none", color: "var(--muted)", font: "700 14px inherit", cursor: "pointer" }}>← Back</button>
+        <div style={{ fontWeight: 800 }}>No problem found</div>
+        <p style={{ color: "var(--muted)" }}>This link has no matching incident. The website may have been added without the plugin, or the issue was already cleared.</p>
+        <button onClick={() => router.push("/websites")} style={{ alignSelf: "flex-start", padding: "10px 14px", borderRadius: 10, border: "none", background: "var(--accent)", color: "#fff", font: "700 13px inherit", cursor: "pointer" }}>Go to Websites</button>
+      </div>
+    );
+  }
   if (!inc) return <div style={{ color: "var(--muted)" }}>Loading problem…</div>;
   const k = String(inc.severity) === "CRITICAL" ? "crit" : String(inc.severity) === "IMPORTANT" ? "imp" : "warn";
   const stages = ["Detected", "Investigating", "Acknowledged", "Resolved", "Closed"];
   const active = String(inc.status) === "ACKNOWLEDGED" ? 2 : String(inc.status) === "RESOLVED" ? 3 : 1;
+  const synthetic = Boolean(inc.synthetic);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18, animation: "fadeUp .4s ease" }}>
       <button onClick={() => router.back()} style={{ alignSelf: "flex-start", background: "transparent", border: "none", color: "var(--muted)", font: "700 14px inherit", cursor: "pointer" }}>← Back</button>
@@ -291,8 +359,13 @@ export function ProblemView() {
           ))}
         </div>
         <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
-          <button onClick={async () => { await api("/api/v1/incidents", { method: "POST", body: JSON.stringify({ id: inc.id, action: "ack" }) }); location.reload(); }} style={{ padding: "11px 18px", borderRadius: 11, border: "1px solid var(--border)", background: "var(--surface)", font: "700 14px inherit", cursor: "pointer" }}>Acknowledge</button>
-          <button onClick={async () => { await api("/api/v1/incidents", { method: "POST", body: JSON.stringify({ id: inc.id, action: "resolve" }) }); router.push("/notifications"); }} style={{ padding: "11px 18px", borderRadius: 11, border: "none", background: "var(--ok)", color: "#fff", font: "700 14px inherit", cursor: "pointer" }}>Mark as resolved</button>
+          {!synthetic && (
+            <>
+              <button onClick={async () => { await api("/api/v1/incidents", { method: "POST", body: JSON.stringify({ id: inc.id, action: "ack" }) }); location.reload(); }} style={{ padding: "11px 18px", borderRadius: 11, border: "1px solid var(--border)", background: "var(--surface)", font: "700 14px inherit", cursor: "pointer" }}>Acknowledge</button>
+              <button onClick={async () => { await api("/api/v1/incidents", { method: "POST", body: JSON.stringify({ id: inc.id, action: "resolve" }) }); router.push("/notifications"); }} style={{ padding: "11px 18px", borderRadius: 11, border: "none", background: "var(--ok)", color: "#fff", font: "700 14px inherit", cursor: "pointer" }}>Mark as resolved</button>
+            </>
+          )}
+          <button onClick={() => router.push(`/websites/${String(inc.websiteId || id)}`)} style={{ padding: "11px 18px", borderRadius: 11, border: "1px solid var(--border)", background: "var(--surface)", font: "700 14px inherit", cursor: "pointer" }}>Open website</button>
         </div>
       </div>
       <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 20 }}>

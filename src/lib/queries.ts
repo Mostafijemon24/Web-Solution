@@ -48,6 +48,7 @@ export async function loadShell(tenant: TenantContext) {
     where: {
       organizationId: tenant.organization.id,
       status: { in: ["ATTENTION", "IMPORTANT", "CRITICAL"] },
+      connection: { lastHeartbeatAt: { not: null }, agentStatus: "CONNECTED" },
     },
   });
   const user = await prisma.user.findUnique({ where: { id: tenant.user.id } });
@@ -103,6 +104,13 @@ export async function loadShell(tenant: TenantContext) {
   };
 }
 
+function siteAgentOk(s: { connection?: { agentStatus?: string | null; lastHeartbeatAt?: Date | null } | null }) {
+  return agentDisplay({
+    status: s.connection?.agentStatus || "NEVER_CONNECTED",
+    lastHeartbeatAt: s.connection?.lastHeartbeatAt,
+  }).k === "ok";
+}
+
 export async function loadDashboard(tenant: TenantContext) {
   const sites = await prisma.website.findMany({
     where: { organizationId: tenant.organization.id },
@@ -117,6 +125,7 @@ export async function loadDashboard(tenant: TenantContext) {
     },
     orderBy: { name: "asc" },
   });
+  const connectedSites = sites.filter(siteAgentOk);
   const renewals = await prisma.renewalItem.findMany({
     where: { website: { organizationId: tenant.organization.id }, expiresAt: { lte: new Date(Date.now() + 90 * 86400000) } },
     include: { website: true },
@@ -135,13 +144,13 @@ export async function loadDashboard(tenant: TenantContext) {
     where: { website: { organizationId: tenant.organization.id }, open: true },
   });
   const counts = {
-    total: sites.length,
-    healthy: sites.filter((s) => s.status === "HEALTHY").length,
-    attention: sites.filter((s) => s.status === "ATTENTION" || s.status === "IMPORTANT").length,
-    critical: sites.filter((s) => s.status === "CRITICAL").length,
-    notmon: sites.filter((s) => s.status === "NOT_MONITORED" || s.status === "PAUSED").length,
+    total: connectedSites.length,
+    healthy: connectedSites.filter((s) => s.status === "HEALTHY").length,
+    attention: connectedSites.filter((s) => s.status === "ATTENTION" || s.status === "IMPORTANT").length,
+    critical: connectedSites.filter((s) => s.status === "CRITICAL").length,
+    notmon: connectedSites.filter((s) => s.status === "NOT_MONITORED" || s.status === "PAUSED").length,
   };
-  const scored = sites.filter((s) => s.healthScore != null);
+  const scored = connectedSites.filter((s) => s.healthScore != null);
   const portScore = scored.length ? Math.round(scored.reduce((a, b) => a + (b.healthScore || 0), 0) / scored.length) : 0;
   const prev = await prisma.healthScore.findMany({
     where: { website: { organizationId: tenant.organization.id }, createdAt: { lte: new Date(Date.now() - 7 * 86400000) } },
@@ -156,8 +165,8 @@ export async function loadDashboard(tenant: TenantContext) {
     portScore,
     portPrev,
     portBand: band(portScore),
-    sites: sites.map((s) => presentWebsite(s)),
-    expiryCards: sites.map((s) => presentExpiryCards(s)),
+    sites: connectedSites.map((s) => presentWebsite(s)),
+    expiryCards: connectedSites.map((s) => presentExpiryCards(s)),
     dashRenewals: renewals.slice(0, 4).map(presentRenewal),
     recent: notifications.slice(0, 4).map(presentNotif),
     secStats: [

@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Web Solution Monitoring Agent
  * Description: Authenticated telemetry for Web Solution — handshake, users, logins, file integrity and malware heuristics. Never stores WordPress admin passwords on Web Solution.
- * Version: 1.2.0
+ * Version: 1.3.0
  * Author: Web Solution
  */
 
@@ -10,13 +10,16 @@ if (!defined('ABSPATH')) exit;
 
 class Web_Solution_Agent {
   const OPTION = 'web_solution_agent';
-  const VERSION = '1.2.0';
+  const STATUS = 'web_solution_agent_status';
+  const VERSION = '1.3.0';
 
   public static function init() {
     add_action('admin_menu', [__CLASS__, 'menu']);
     add_action('admin_init', [__CLASS__, 'register']);
+    add_action('add_option_' . self::OPTION, [__CLASS__, 'on_add'], 10, 2);
     add_action('update_option_' . self::OPTION, [__CLASS__, 'on_save'], 10, 2);
     add_action('wp_ajax_ws_heartbeat', [__CLASS__, 'ajax_heartbeat']);
+    add_action('wp_ajax_ws_handshake', [__CLASS__, 'ajax_handshake']);
     add_action('user_register', [__CLASS__, 'on_user_register'], 10, 1);
     add_action('set_user_role', [__CLASS__, 'on_role'], 10, 3);
     add_action('delete_user', [__CLASS__, 'on_delete_user'], 10, 1);
@@ -45,9 +48,17 @@ class Web_Solution_Agent {
   }
 
   public static function page() {
+    if (!empty($_GET['settings-updated'])) {
+      self::remember_status(self::handshake());
+    }
     $o = self::opts();
+    $st = get_option(self::STATUS, []);
     echo '<div class="wrap"><h1>Web Solution Monitoring Agent</h1>';
-    echo '<p>Paste the Ingest URL, Site ID and API token from the Web Solution connection wizard. Save to complete handshake.</p>';
+    echo '<p>Paste the Ingest URL, Site ID and API token from the Web Solution connection wizard. Save, then send a handshake. "Settings saved" only means WordPress stored the fields — it is not a successful connection.</p>';
+    if (!empty($st['detail'])) {
+      $ok = !empty($st['ok']);
+      echo '<div class="notice notice-'.($ok ? 'success' : 'error').'"><p><strong>'.($ok ? 'Handshake succeeded.' : 'Handshake failed.').'</strong> '.esc_html($st['detail']).'</p></div>';
+    }
     echo '<form method="post" action="options.php">';
     settings_fields(self::OPTION);
     echo '<table class="form-table">';
@@ -56,15 +67,45 @@ class Web_Solution_Agent {
     echo '<tr><th>API token</th><td><input class="regular-text" type="password" name="'.self::OPTION.'[token]" value="'.esc_attr($o['token']).'"></td></tr>';
     echo '</table>';
     submit_button('Save connection');
+    echo '</form>';
+    echo '<form method="post" action="'.esc_url(admin_url('admin-ajax.php')).'">';
+    echo '<input type="hidden" name="action" value="ws_handshake">';
+    wp_nonce_field('ws_handshake');
+    submit_button('Send handshake now', 'secondary');
     echo '</form></div>';
   }
 
-  public static function on_save($old, $new) {
-    self::post(['kind' => 'handshake', 'usersBaseline' => true, 'users' => self::users_payload()]);
+  public static function on_add($_name, $value) {
+    self::remember_status(self::handshake($value));
   }
 
-  public static function post($payload) {
-    $o = self::opts();
+  public static function on_save($old, $new) {
+    self::remember_status(self::handshake($new));
+  }
+
+  public static function handshake($override = null) {
+    return self::interpret(self::post(['kind' => 'handshake', 'usersBaseline' => true, 'users' => self::users_payload()], $override));
+  }
+
+  public static function remember_status($status) {
+    update_option(self::STATUS, array_merge($status, ['at' => time()]), false);
+    return $status;
+  }
+
+  public static function interpret($res) {
+    if (is_wp_error($res)) {
+      return ['ok' => false, 'detail' => $res->get_error_message()];
+    }
+    $code = (int) wp_remote_retrieve_response_code($res);
+    $body = (string) wp_remote_retrieve_body($res);
+    $json = json_decode($body, true);
+    $msg = is_array($json) && !empty($json['error']) ? (string) $json['error'] : ($body ? substr($body, 0, 240) : 'Empty response');
+    if ($code >= 200 && $code < 300) return ['ok' => true, 'detail' => 'Web Solution accepted the handshake (HTTP '.$code.').'];
+    return ['ok' => false, 'detail' => 'HTTP '.$code.': '.$msg];
+  }
+
+  public static function post($payload, $override = null) {
+    $o = wp_parse_args(is_array($override) ? $override : [], self::opts());
     if (!$o['endpoint'] || !$o['token'] || !$o['site_id']) return new WP_Error('ws_missing', 'Agent is not configured');
     $payload = array_merge([
       'siteId' => $o['site_id'],
@@ -75,10 +116,12 @@ class Web_Solution_Agent {
       'phpVersion' => PHP_VERSION,
       'homeUrl' => home_url(),
       'theme' => wp_get_theme()->get('Name'),
+      'token' => $o['token'],
     ], $payload);
     return wp_remote_post($o['endpoint'], [
       'headers' => [
         'Authorization' => 'Bearer '.$o['token'],
+        'X-Agent-Token' => $o['token'],
         'Content-Type' => 'application/json',
       ],
       'body' => wp_json_encode($payload),
@@ -283,6 +326,14 @@ class Web_Solution_Agent {
     if (!current_user_can('manage_options')) wp_die();
     self::heartbeat();
     wp_send_json_success(['ok' => true]);
+  }
+
+  public static function ajax_handshake() {
+    if (!current_user_can('manage_options')) wp_die();
+    check_admin_referer('ws_handshake');
+    $status = self::remember_status(self::handshake());
+    wp_safe_redirect(add_query_arg(['page' => 'web-solution-agent', 'handshake' => $status['ok'] ? 'ok' : 'fail'], admin_url('options-general.php')));
+    exit;
   }
 }
 
