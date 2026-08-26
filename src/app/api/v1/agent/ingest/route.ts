@@ -6,7 +6,8 @@ import { sha256 } from "@/lib/crypto";
 import { openOrUpdateIncident } from "@/lib/incidents/engine";
 import { env } from "@/lib/env";
 import { expectedHostOf, isElevatedRole, loginRisk, replayTooOld, roleEscalation, bruteForceTriggered, classifyFilePath } from "@/lib/monitoring/classify";
-import { scanContent } from "@/lib/monitoring/malware";
+import { scanContent, scanStatus, scannerVersion } from "@/lib/monitoring/malware";
+import { FindingSeverity } from "@prisma/client";
 
 function agentAuth(req: NextRequest) {
   return req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") || req.headers.get("x-agent-token") || "";
@@ -48,7 +49,7 @@ type AgentBody = {
   files?: { path: string; hash: string; size?: number; kind?: string }[];
   malware?: { finding: string; detail: string; confidence?: string; path?: string; indicator?: string }[];
   malwareScan?: { status: string; filesScanned?: number; threats?: number; samples?: { path: string; content?: string }[] };
-  backups?: { kind: string; success: boolean; takenAt: string }[];
+  backups?: { kind: string; success: boolean; takenAt: string; provider?: string; sizeBytes?: number }[];
   cron?: unknown;
   db?: unknown;
   errors?: unknown;
@@ -302,18 +303,34 @@ export async function POST(req: NextRequest) {
 
     if (body.malwareScan?.samples) {
       const hits = body.malwareScan.samples.flatMap((s) => (s.content ? scanContent(s.path, s.content) : []));
-      await prisma.malwareScan.create({
+      const status = scanStatus(hits);
+      const scan = await prisma.malwareScan.create({
         data: {
           websiteId: conn.websiteId,
-          status: hits.length ? "Threat Detected" : "Completed",
+          organizationId: site.organizationId,
+          status,
           filesScanned: body.malwareScan.filesScanned || body.malwareScan.samples.length,
-          threats: hits.length,
+          threats: hits.filter((h) => h.severity === "CRITICAL" || h.confidence === "HIGH_CONFIDENCE" || h.confidence === "CONFIRMED").length,
+          suspiciousCount: hits.filter((h) => h.severity !== "CRITICAL").length,
+          scannerVersion: scannerVersion(),
           startedAt: new Date(),
           completedAt: new Date(),
           evidence: hits as object,
         },
       });
       for (const m of hits) {
+        await prisma.malwareFinding.create({
+          data: {
+            scanId: scan.id,
+            websiteId: conn.websiteId,
+            filePath: m.path,
+            findingType: m.layer,
+            severity: m.severity as FindingSeverity,
+            confidence: m.confidence,
+            signature: m.indicator,
+            evidence: m.detail,
+          },
+        });
         await prisma.malwareEvent.create({
           data: {
             websiteId: conn.websiteId,
@@ -329,8 +346,8 @@ export async function POST(req: NextRequest) {
           websiteId: conn.websiteId,
           category: "Malware",
           title: m.finding,
-          severity: m.confidence === "CONFIRMED" || m.confidence === "HIGH_CONFIDENCE" ? Severity.CRITICAL : Severity.WARNING,
-          evidence: { detail: m.detail, path: m.path, confidence: m.confidence },
+          severity: m.severity === "CRITICAL" ? Severity.CRITICAL : m.severity === "HIGH" ? Severity.IMPORTANT : Severity.WARNING,
+          evidence: { detail: m.detail, path: m.path, confidence: m.confidence, scanner: scannerVersion() },
         });
       }
     }
@@ -361,7 +378,14 @@ export async function POST(req: NextRequest) {
     if (body.backups) {
       for (const b of body.backups) {
         await prisma.backupRecord.create({
-          data: { websiteId: conn.websiteId, kind: b.kind, success: b.success, takenAt: new Date(b.takenAt) },
+          data: {
+            websiteId: conn.websiteId,
+            kind: b.kind,
+            success: b.success,
+            takenAt: new Date(b.takenAt),
+            provider: b.provider,
+            sizeBytes: b.sizeBytes,
+          },
         });
       }
     }

@@ -5,7 +5,9 @@ import { presentWebsite } from "@/lib/queries";
 import { band, DEFAULT_WEIGHTS } from "@/lib/health/score";
 import { agentDisplay, displayStatus, timeAgo } from "@/lib/monitoring/status";
 import { pagespeedConfigured } from "@/lib/monitoring/pagespeed";
-import { emailConfigured } from "@/lib/env";
+import { malwareLabel } from "@/lib/monitoring/malware";
+import { smtpPublicStatus } from "@/lib/integrations/smtp";
+import { STATUS } from "@/lib/integrations/secrets";
 
 export async function GET(req: NextRequest) {
   return withTenant(async (tenant) => {
@@ -30,6 +32,7 @@ export async function GET(req: NextRequest) {
       },
     });
     if (!site) throw new HttpError(404, "Website not found");
+    const smtpStatus = await smtpPublicStatus(tenant.organization.id);
     const presented = presentWebsite(site);
     const b = band(site.healthScore);
     const cat = (name: string, st: string, human: string, glyph: string, extra?: { lastChecked?: string; source?: string }) => ({
@@ -53,9 +56,8 @@ export async function GET(req: NextRequest) {
       ok: site.domain?.expiresAt ? !site.domain.lastError : site.domain?.lastError ? false : null,
     });
     const agent = agentDisplay({ status: site.connection?.agentStatus || "NEVER_CONNECTED", lastHeartbeatAt: site.connection?.lastHeartbeatAt });
-    const malware = site.malwareScans[0]
-      ? displayStatus({ configured: true, lastChecked: site.malwareScans[0].completedAt, ok: (site.malwareScans[0].threats || 0) === 0 })
-      : displayStatus({ configured: false });
+    const malwareScan = site.malwareScans[0];
+    const malwareUi = malwareLabel(malwareScan?.status || null, Boolean(malwareScan));
     const psi = site.performance?.source === "pagespeed" && site.performance.psiPerformance != null;
     const smtpMx = displayStatus({ configured: true, lastChecked: site.smtp?.lastCheckedAt, ok: site.smtp ? site.smtp.mxHealthy : null });
     const smtpConn = displayStatus({
@@ -75,7 +77,7 @@ export async function GET(req: NextRequest) {
       cat("SMTP", smtpConn.k === "ok" ? "ok" : "gray", smtpConn.state === "not_configured" ? "SMTP connection has not been tested yet." : smtpConn.label, "✉", { source: "SMTP banner" }),
       cat("Redirects", site.redirectObs ? (site.redirectObs.external || site.redirectObs.loop ? "crit" : "ok") : "gray", site.redirectObs ? `${site.redirectObs.hopCount} hop(s) → ${site.redirectObs.finalUrl}` : "No redirect probe yet.", "↪", { source: "HTTP redirects" }),
       cat("Backups", site.backups[0] ? "ok" : "gray", site.backups[0] ? `Last backup ${timeAgo(site.backups[0].takenAt)}.` : "No backup reports from the agent.", "⭮", { source: "WordPress Agent" }),
-      cat("Malware", malware.k === "ok" ? "ok" : malware.k === "gray" ? "gray" : "crit", malware.state === "not_configured" ? "Scanner not configured — waiting for an agent malware scan." : malware.label, "☣", { source: "Agent heuristics" }),
+      cat("Malware", malwareUi.k, `${malwareUi.label}. ${malwareUi.blurb}`, "☣", { source: "Signature and heuristic analysis" }),
       cat("WordPress", agent.k === "ok" ? "ok" : "gray", agent.state === "not_configured" ? "Agent not connected." : `${agent.label}${site.connection?.pluginVersion ? ` · plugin ${site.connection.pluginVersion}` : ""}`, "❖", { lastChecked: timeAgo(site.connection?.lastHeartbeatAt), source: "WordPress Agent" }),
       cat("Hosting", site.hosting?.expiresAt ? "ok" : "gray", site.hosting?.expiresAt ? `${site.hosting.source === "MANUAL" ? "Manual renewal date" : "Verified by provider"} · ${site.hosting.provider}` : "Manual data required.", "🖥", { source: site.hosting?.source || "Manual" }),
     ];
@@ -89,7 +91,7 @@ export async function GET(req: NextRequest) {
           external: presented.externalMonitoring,
           agent: presented.agentMonitoring,
         },
-        emailConfigured: emailConfigured(),
+        emailConfigured: smtpStatus === STATUS.CONNECTED || smtpStatus === STATUS.HEALTHY,
         tech: JSON.stringify(
           {
             url: site.url,

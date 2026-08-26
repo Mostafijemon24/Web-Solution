@@ -17,18 +17,35 @@ function getTransport() {
   return transporter;
 }
 
+export type SmtpOverride = {
+  host: string;
+  port: number;
+  secure: boolean;
+  user?: string;
+  pass?: string;
+  from?: string;
+};
+
 export type SendEmailInput = {
   to: string | string[];
   subject: string;
   html: string;
   text?: string;
+  smtp?: SmtpOverride;
 };
 
 export async function sendEmail(input: SendEmailInput) {
   const e = env();
-  const t = getTransport();
+  const t = input.smtp
+    ? nodemailer.createTransport({
+        host: input.smtp.host,
+        port: input.smtp.port,
+        secure: input.smtp.secure,
+        auth: input.smtp.user ? { user: input.smtp.user, pass: input.smtp.pass } : undefined,
+      })
+    : getTransport();
   const payload = {
-    from: e.SMTP_FROM,
+    from: input.smtp?.from || e.SMTP_FROM,
     to: Array.isArray(input.to) ? input.to.join(", ") : input.to,
     subject: input.subject,
     html: input.html,
@@ -36,10 +53,10 @@ export async function sendEmail(input: SendEmailInput) {
   };
   if (!t) {
     console.info("[email:dev]", payload.subject, "→", payload.to);
-    return { queued: false, dev: true };
+    return { queued: false, dev: true as const, messageId: undefined as string | undefined, provider: undefined as string | undefined };
   }
-  await t.sendMail(payload);
-  return { queued: true, dev: false };
+  const info = await t.sendMail(payload);
+  return { queued: true, dev: false as const, messageId: info.messageId, provider: input.smtp?.host || e.SMTP_HOST };
 }
 
 export function emailShell(inner: string, accent = "#4f46e5") {

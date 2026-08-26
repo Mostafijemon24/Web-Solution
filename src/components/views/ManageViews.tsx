@@ -7,13 +7,15 @@ import { inputStyle, kColor, kSoft, labelStyle, tabStyle } from "@/lib/ui";
 import { PageHead } from "@/components/ui/Bits";
 
 function EmailConfigNotice() {
-  const [ok, setOk] = useState<boolean | null>(null);
+  const [state, setState] = useState<{ configured?: boolean; verified?: boolean } | null>(null);
   useEffect(() => {
-    api<{ data?: { emailConfigured?: boolean } }>("/api/v1/bootstrap")
-      .then((r) => setOk(Boolean(r.data?.emailConfigured)))
-      .catch(() => setOk(null));
+    api<{ data?: { emailConfigured?: boolean; emailVerified?: boolean } }>("/api/v1/bootstrap")
+      .then((r) => setState({ configured: Boolean(r.data?.emailConfigured), verified: Boolean(r.data?.emailVerified) }))
+      .catch(() => setState(null));
   }, []);
-  if (ok !== false) return null;
+  if (!state) return null;
+  if (state.verified) return <div style={{ background: "var(--ok-soft)", color: "var(--ok)", padding: 12, borderRadius: 10, fontWeight: 700 }}>Email delivery is verified.</div>;
+  if (state.configured) return <div style={{ background: "var(--warn-soft)", color: "var(--warn)", padding: 12, borderRadius: 10, fontWeight: 700 }}>SMTP connected. Send a test email from Integrations to mark delivery as verified.</div>;
   return <div style={{ background: "var(--warn-soft)", color: "var(--warn)", padding: 12, borderRadius: 10, fontWeight: 700 }}>Email notifications are not configured.</div>;
 }
 
@@ -207,29 +209,106 @@ export function EmailsView() {
 }
 
 export function IntegrationsView() {
-  const [rows, setRows] = useState<{ id: string; name: string; kind: string; status: string; detail: string }[]>([]);
+  const [rows, setRows] = useState<{
+    id: string;
+    key: string;
+    name: string;
+    kind: string;
+    status: string;
+    statusLabel: string;
+    detail: string;
+    needsCredential?: boolean;
+    needsResource?: boolean;
+    oauth?: boolean;
+    oauthMissing?: boolean;
+    resources?: { id: string; name: string }[];
+    fields?: string[];
+    selectedResource?: string | null;
+  }[]>([]);
   const [toast, setToast] = useState("");
-  useEffect(() => { api<{ data: typeof rows }>("/api/v1/integrations").then((r) => setRows(r.data)); }, []);
-  const glyph: Record<string, string> = { "WordPress Agent": "❖", "Google Search Console": "🔎", "Google Analytics 4": "📊", "PageSpeed Insights": "⚡", Cloudflare: "🛡", "SMTP / SendGrid": "✉" };
+  const [draft, setDraft] = useState<Record<string, Record<string, string>>>({});
+  async function reload() {
+    const r = await api<{ data: typeof rows }>("/api/v1/integrations");
+    setRows(r.data);
+  }
+  useEffect(() => { reload(); }, []);
+  const glyph: Record<string, string> = { "WordPress Agent": "❖", "Google Search Console": "🔎", "Google Analytics 4": "📊", "PageSpeed Insights": "⚡", Cloudflare: "🛡", "SMTP / SendGrid": "✉", "Hosting provider": "🖥" };
+  function positive(status: string) {
+    return status === "connected" || status === "healthy";
+  }
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20, animation: "fadeUp .4s ease" }}>
-      {toast && <div style={{ background: "var(--ok-soft)", color: "var(--ok)", padding: 12, borderRadius: 10, fontWeight: 700 }}>{toast}</div>}
-      <PageHead tour="integrations-top" title="Integrations" sub="Connect the services that feed monitoring data. Secrets are stored encrypted — never exposed here." />
+      {toast && <div style={{ background: toast.startsWith("Could") || toast.includes("fail") ? "var(--crit-soft)" : "var(--ok-soft)", color: toast.startsWith("Could") || toast.includes("fail") ? "var(--crit)" : "var(--ok)", padding: 12, borderRadius: 10, fontWeight: 700 }}>{toast}</div>}
+      <PageHead tour="integrations-top" title="Integrations" sub="Connect the services that feed monitoring data. Secrets are stored encrypted — never exposed here. Connected only after a real API or SMTP check succeeds." />
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(300px,1fr))", gap: 16 }}>
         {rows.map((g) => {
-          const connected = g.status === "connected";
-          const err = g.status === "error";
+          const connected = positive(g.status);
+          const err = g.status === "error" || g.status === "reauth_required";
+          const d = draft[g.id] || {};
           return (
             <div key={g.id} style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 20, display: "flex", flexDirection: "column", gap: 12 }}>
               <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
                 <div style={{ width: 42, height: 42, borderRadius: 11, background: "var(--surface-2)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20 }}>{glyph[g.name] || "•"}</div>
                 <div style={{ flex: 1 }}><div style={{ fontWeight: 800 }}>{g.name}</div><div style={{ fontSize: 12, color: "var(--muted)" }}>{g.kind}</div></div>
-                <span style={{ fontSize: 12, fontWeight: 800, color: connected ? "var(--ok)" : err ? "var(--crit)" : "var(--gray)", background: connected ? "var(--ok-soft)" : err ? "var(--crit-soft)" : "var(--gray-soft)", padding: "4px 10px", borderRadius: 20 }}>{connected ? "Connected" : err ? "Needs attention" : "Not connected"}</span>
+                <span style={{ fontSize: 12, fontWeight: 800, color: connected ? "var(--ok)" : err ? "var(--crit)" : "var(--gray)", background: connected ? "var(--ok-soft)" : err ? "var(--crit-soft)" : "var(--gray-soft)", padding: "4px 10px", borderRadius: 20 }}>{g.statusLabel || (connected ? "Connected" : err ? "Needs attention" : "Not connected")}</span>
               </div>
-              <div style={{ fontSize: 13, color: "var(--muted)", minHeight: 36 }}>{g.detail}</div>
-              <div style={{ display: "flex", gap: 8 }}>
-                <button onClick={async () => { await api("/api/v1/integrations", { method: "POST", body: JSON.stringify({ id: g.id, action: connected ? "disconnect" : "connect" }) }); setToast(connected ? `${g.name} disconnected` : `${g.name} connection started`); const r = await api<{ data: typeof rows }>("/api/v1/integrations"); setRows(r.data); }} style={{ padding: "9px 15px", borderRadius: 10, border: "none", background: err ? "var(--crit)" : "var(--accent)", color: "#fff", font: "700 13px inherit", cursor: "pointer" }}>{connected ? "Manage" : err ? "Reconnect" : "Connect"}</button>
-                {connected && <button onClick={async () => { await api("/api/v1/integrations", { method: "POST", body: JSON.stringify({ id: g.id, action: "test" }) }); setToast(`${g.name} connection is working`); }} style={{ padding: "9px 13px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--surface)", font: "700 13px inherit", cursor: "pointer" }}>Test</button>}
+              <div style={{ fontSize: 13, color: "var(--muted)", minHeight: 36 }}>{g.detail}{g.oauthMissing ? " Google OAuth client is not configured on the server." : ""}</div>
+              {g.needsCredential && (g.fields || []).length > 0 && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {(g.fields || []).map((field) => (
+                    <input
+                      key={field}
+                      type={field === "pass" || field === "apiKey" || field === "apiToken" ? "password" : "text"}
+                      placeholder={field === "apiKey" ? "PageSpeed API key" : field === "apiToken" ? "API token" : field}
+                      value={d[field] || ""}
+                      onChange={(e) => setDraft((prev) => ({ ...prev, [g.id]: { ...prev[g.id], [field]: e.target.value } }))}
+                      style={inputStyle}
+                    />
+                  ))}
+                </div>
+              )}
+              {g.needsResource && (g.resources || []).length > 0 && (
+                <select value={d.resourceId || ""} onChange={(e) => setDraft((prev) => ({ ...prev, [g.id]: { ...prev[g.id], resourceId: e.target.value } }))} style={inputStyle}>
+                  <option value="">Select property / zone</option>
+                  {(g.resources || []).map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+                </select>
+              )}
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button onClick={async () => {
+                  try {
+                    if (g.oauth && !connected) {
+                      window.location.href = `/api/v1/integrations/google?key=${g.key}`;
+                      return;
+                    }
+                    if (g.needsResource && d.resourceId) {
+                      const r = await api<{ ok?: boolean; message?: string }>("/api/v1/integrations", { method: "POST", body: JSON.stringify({ id: g.id, action: "select", resourceId: d.resourceId }) });
+                      setToast(r.message || "Selected");
+                      await reload();
+                      return;
+                    }
+                    const creds = g.key === "psi" ? { apiKey: d.apiKey } : g.key === "cloudflare" || g.key === "hosting" ? { apiToken: d.apiToken, provider: "hostinger" } : g.key === "smtp" ? { host: d.host, port: d.port, user: d.user, pass: d.pass, from: d.from } : undefined;
+                    const r = await api<{ ok?: boolean; message?: string; redirect?: string }>("/api/v1/integrations", { method: "POST", body: JSON.stringify({ id: g.id, action: connected ? "disconnect" : "connect", credentials: creds }) });
+                    if (r.redirect) { window.location.href = r.redirect; return; }
+                    setToast(r.message || (connected ? `${g.name} disconnected` : r.ok ? `${g.name} connected` : `Could not connect ${g.name}`));
+                    await reload();
+                  } catch (e) {
+                    setToast(e instanceof Error ? e.message : `Could not update ${g.name}`);
+                  }
+                }} style={{ padding: "9px 15px", borderRadius: 10, border: "none", background: err ? "var(--crit)" : "var(--accent)", color: "#fff", font: "700 13px inherit", cursor: "pointer" }}>{connected ? "Disconnect" : g.needsResource ? "Verify selection" : err ? "Reconnect" : "Connect"}</button>
+                {(connected || g.status === "connecting") && (
+                  <button onClick={async () => {
+                    const r = await api<{ ok?: boolean; message?: string }>("/api/v1/integrations", { method: "POST", body: JSON.stringify({ id: g.id, action: "test" }) });
+                    setToast(r.message || (r.ok ? `${g.name} connection is working` : `Test failed`));
+                    await reload();
+                  }} style={{ padding: "9px 13px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--surface)", font: "700 13px inherit", cursor: "pointer" }}>Test</button>
+                )}
+                {g.key === "smtp" && (connected || g.status === "healthy") && (
+                  <button onClick={async () => {
+                    const r = await api<{ ok?: boolean; message?: string }>("/api/v1/integrations", { method: "POST", body: JSON.stringify({ id: g.id, action: "sendTest" }) });
+                    setToast(r.message || "Test email attempted");
+                    await reload();
+                  }} style={{ padding: "9px 13px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--surface)", font: "700 13px inherit", cursor: "pointer" }}>Send test email</button>
+                )}
               </div>
             </div>
           );

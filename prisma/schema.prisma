@@ -114,6 +114,21 @@ enum JobStatus {
   RETRYING
 }
 
+enum EmailDeliveryStatus {
+  QUEUED
+  SENDING
+  SENT
+  FAILED
+  BOUNCED
+}
+
+enum FindingSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
 enum SubscriptionStatus {
   TRIALING
   ACTIVE
@@ -276,6 +291,8 @@ model Organization {
   monitorConfig       OrgMonitorConfig?
   apiCredentials      ApiCredential[]
   webhooks            WebhookEndpoint[]
+  emailLogs           EmailLog[]
+  cloudflareSnapshots CloudflareSnapshot[]
 }
 
 model Membership {
@@ -404,7 +421,10 @@ model Website {
   dnsSnapshots    DnsSnapshot[]
   redirectObs     RedirectObservation?
   malwareScans    MalwareScan[]
+  malwareFindings MalwareFinding[]
   monitorJobs     MonitorJob[]
+  performanceHistory PerformanceHistory[]
+  emailLogs       EmailLog[]
 
   @@index([organizationId, status])
   @@index([organizationId, url])
@@ -668,16 +688,18 @@ model CertificateRecord {
 }
 
 model HostingAccount {
-  id            String     @id @default(cuid())
-  websiteId     String     @unique
-  provider      String
-  plan          String?
-  expiresAt     DateTime?
-  autoRenew     Boolean    @default(false)
-  status        String?
-  source        DataSource @default(MANUAL)
-  lastCheckedAt DateTime?
-  updatedAt     DateTime   @updatedAt
+  id             String     @id @default(cuid())
+  websiteId      String     @unique
+  provider       String
+  plan           String?
+  startsAt       DateTime?
+  expiresAt      DateTime?
+  autoRenew      Boolean    @default(false)
+  status         String?
+  source         DataSource @default(MANUAL)
+  lastCheckedAt  DateTime?
+  lastVerifiedAt DateTime?
+  updatedAt      DateTime   @updatedAt
 
   website Website @relation(fields: [websiteId], references: [id], onDelete: Cascade)
 }
@@ -760,14 +782,17 @@ model PerformanceCheck {
 }
 
 model BackupRecord {
-  id          String    @id @default(cuid())
-  websiteId   String
-  kind        String
-  success     Boolean
-  takenAt     DateTime
-  verified    Boolean   @default(false)
-  source      DataSource @default(AGENT)
-  createdAt   DateTime  @default(now())
+  id            String     @id @default(cuid())
+  websiteId     String
+  kind          String
+  success       Boolean
+  takenAt       DateTime
+  verified      Boolean    @default(false)
+  restoreTested Boolean    @default(false)
+  provider      String?
+  sizeBytes     Int?
+  source        DataSource @default(AGENT)
+  createdAt     DateTime   @default(now())
 
   website Website @relation(fields: [websiteId], references: [id], onDelete: Cascade)
 
@@ -837,18 +862,21 @@ model NotificationRule {
 }
 
 model Integration {
-  id             String    @id @default(cuid())
-  organizationId String
-  key            String
-  name           String
-  kind           String
-  status         String    @default("disconnected")
-  credentialsEnc String?
-  lastTestAt     DateTime?
-  lastSyncAt     DateTime?
-  lastError      String?
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  id               String    @id @default(cuid())
+  organizationId   String
+  key              String
+  name             String
+  kind             String
+  status           String    @default("not_configured")
+  credentialsEnc   String?
+  selectedResource String?
+  configJson       Json?
+  lastTestAt       DateTime?
+  lastSyncAt       DateTime?
+  lastVerifiedAt   DateTime?
+  lastError        String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
@@ -952,6 +980,10 @@ model OrgMonitorConfig {
   agentStaleMinutes        Int    @default(15)
   pagespeedIntervalHours   Int    @default(24)
   smtpIntervalMinutes      Int    @default(30)
+  backupWarnHours          Int    @default(24)
+  backupCritHours          Int    @default(72)
+  analyticsDropPct         Int    @default(50)
+  analyticsSpikePct        Int    @default(300)
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 }
@@ -1000,19 +1032,106 @@ model RedirectObservation {
 }
 
 model MalwareScan {
-  id           String    @id @default(cuid())
-  websiteId    String
-  status       String
-  filesScanned Int       @default(0)
-  threats      Int       @default(0)
-  startedAt    DateTime?
-  completedAt  DateTime?
-  evidence     Json?
-  createdAt    DateTime  @default(now())
+  id               String    @id @default(cuid())
+  websiteId        String
+  organizationId   String?
+  status           String
+  filesScanned     Int       @default(0)
+  threats          Int       @default(0)
+  suspiciousCount  Int       @default(0)
+  scannerVersion   String    @default("ws-heuristic-2")
+  startedAt        DateTime?
+  completedAt      DateTime?
+  evidence         Json?
+  createdAt        DateTime  @default(now())
+
+  website  Website          @relation(fields: [websiteId], references: [id], onDelete: Cascade)
+  findings MalwareFinding[]
+
+  @@index([websiteId, createdAt])
+}
+
+model MalwareFinding {
+  id          String          @id @default(cuid())
+  scanId      String
+  websiteId   String
+  filePath    String
+  findingType String
+  severity    FindingSeverity @default(MEDIUM)
+  confidence  String
+  signature   String?
+  evidence    String?
+  status      String          @default("open")
+  detectedAt  DateTime        @default(now())
+
+  scan    MalwareScan @relation(fields: [scanId], references: [id], onDelete: Cascade)
+  website Website     @relation(fields: [websiteId], references: [id], onDelete: Cascade)
+
+  @@index([websiteId, detectedAt])
+}
+
+model PerformanceHistory {
+  id               String   @id @default(cuid())
+  websiteId        String
+  strategy         String   @default("mobile")
+  url              String?
+  performance      Int?
+  accessibility    Int?
+  bestPractices    Int?
+  seo              Int?
+  lcpMs            Int?
+  inpMs            Int?
+  cls              Float?
+  fcpMs            Int?
+  ttfbMs           Int?
+  capturedAt       DateTime @default(now())
 
   website Website @relation(fields: [websiteId], references: [id], onDelete: Cascade)
 
-  @@index([websiteId, createdAt])
+  @@index([websiteId, capturedAt])
+}
+
+model EmailLog {
+  id             String              @id @default(cuid())
+  organizationId String?
+  websiteId      String?
+  messageId      String?
+  recipient      String
+  type           String
+  status         EmailDeliveryStatus @default(QUEUED)
+  sentAt         DateTime?
+  provider       String?
+  error          String?
+  retryCount     Int                 @default(0)
+  createdAt      DateTime            @default(now())
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: SetNull)
+  website      Website?      @relation(fields: [websiteId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, createdAt])
+  @@index([status, createdAt])
+}
+
+model CloudflareSnapshot {
+  id             String   @id @default(cuid())
+  organizationId String
+  zoneId         String
+  zoneName       String
+  status         String?
+  sslMode        String?
+  payload        Json?
+  syncedAt       DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, syncedAt])
+}
+
+model WorkerHeartbeat {
+  id         String   @id @default(cuid())
+  kind       String   @unique
+  lastBeatAt DateTime
+  meta       Json?
 }
 
 model UserPreference {

@@ -146,6 +146,7 @@ export function hostingAlertSlot(daysRemaining: number | null) {
   if (daysRemaining == null) return null;
   if (daysRemaining < 0) return "expired";
   if (daysRemaining <= 1) return "1";
+  if (daysRemaining <= 3) return "3";
   if (daysRemaining <= 7) return "7";
   if (daysRemaining <= 14) return "14";
   if (daysRemaining <= 30) return "30";

@@ -1,29 +1,34 @@
 import { env } from "../lib/env";
 import { runAllMonitors, runSlowMonitors, markStaleAgents, runHostingAlerts } from "../lib/monitoring/engine";
 import { prisma } from "../lib/db";
-import { emailConfigured } from "../lib/env";
 import { sendAlertEmail } from "../lib/email/templates";
 import cron from "node-cron";
 import { runJob } from "../lib/monitoring/jobs";
+import { beat, runIntegrationSyncs } from "../lib/integrations/sync";
+import { smtpPublicStatus } from "../lib/integrations/smtp";
+import { STATUS } from "../lib/integrations/secrets";
 
 async function tick() {
   console.info("[worker] monitor tick", new Date().toISOString());
+  await beat("monitor-fast");
   await markStaleAgents();
   await runAllMonitors({ includeSlow: false });
 }
 
 async function slowTick() {
   console.info("[worker] slow tick", new Date().toISOString());
+  await beat("monitor-slow");
   await runSlowMonitors();
 }
 
 async function dailyDigest() {
-  if (!emailConfigured()) {
-    console.info("[worker] daily digest skipped — email notifications are not configured");
-    return;
-  }
   const orgs = await prisma.organization.findMany({ select: { id: true, name: true } });
   for (const org of orgs) {
+    const smtp = await smtpPublicStatus(org.id);
+    if (smtp !== STATUS.CONNECTED && smtp !== STATUS.HEALTHY) {
+      console.info("[worker] daily digest skipped — SMTP not verified for", org.name);
+      continue;
+    }
     const sites = await prisma.website.count({ where: { organizationId: org.id } });
     const critical = await prisma.website.count({ where: { organizationId: org.id, status: "CRITICAL" } });
     const members = await prisma.membership.findMany({ where: { organizationId: org.id, status: "ACTIVE" }, include: { user: true } });
@@ -31,6 +36,8 @@ async function dailyDigest() {
     if (!emails.length) continue;
     await sendAlertEmail({
       to: emails,
+      organizationId: org.id,
+      type: "daily-summary",
       subject: `Daily Website Health Report — ${org.name}`,
       intro: "Here's how your websites are doing today.",
       site: org.name,
@@ -47,6 +54,7 @@ async function dailyDigest() {
 async function main() {
   env();
   console.info("[worker] Web Solution monitoring engine started");
+  await beat("worker");
   await tick();
   const seconds = env().MONITOR_INTERVAL_SECONDS;
   const expr = seconds >= 60 ? `*/${Math.round(seconds / 60)} * * * *` : "* * * * *";
@@ -55,6 +63,9 @@ async function main() {
   });
   cron.schedule("*/30 * * * *", () => {
     slowTick().catch((err) => console.error("[worker] slow tick failed", err));
+  });
+  cron.schedule("15 * * * *", () => {
+    runJob("integration-sync", null, () => runIntegrationSyncs()).catch((err) => console.error("[worker] integrations", err));
   });
   cron.schedule("0 */6 * * *", () => {
     runJob("hosting-expiry-check", null, () => runHostingAlerts()).catch((err) => console.error("[worker] hosting", err));

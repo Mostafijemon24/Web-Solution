@@ -1,170 +1,203 @@
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { withTenant, HttpError } from "@/lib/http";
 import { assertCan } from "@/lib/rbac";
 import { z } from "zod";
-import { env, emailConfigured } from "@/lib/env";
-import { pagespeedConfigured } from "@/lib/monitoring/pagespeed";
+import { clearCreds, isPositiveStatus, publicStatusLabel, STATUS } from "@/lib/integrations/secrets";
+import { connectPagespeed } from "@/lib/integrations/pagespeed";
+import { connectOrgSmtp, sendTestEmail, verifySmtp, orgSmtp } from "@/lib/integrations/smtp";
+import { connectCloudflare, selectCloudflareZone, cloudflareVerify } from "@/lib/integrations/cloudflare";
+import { connectHosting } from "@/lib/integrations/hosting";
+import { googleAuthUrl, googleLoginConfigured, selectGoogleResource } from "@/lib/integrations/google";
+import { env } from "@/lib/env";
 
-type Adapter = {
-  key: string;
-  connect: () => Promise<{ status: string; detail: string }>;
-  disconnect: () => Promise<{ status: string }>;
-  test: () => Promise<{ ok: boolean; detail: string }>;
-  health: () => Promise<{ ok: boolean; detail: string }>;
-};
+const CATALOG = [
+  { key: "wp", name: "WordPress Agent", kind: "Companion plugin" },
+  { key: "gsc", name: "Google Search Console", kind: "OAuth · Search data" },
+  { key: "ga4", name: "Google Analytics 4", kind: "OAuth · Traffic" },
+  { key: "psi", name: "PageSpeed Insights", kind: "Performance" },
+  { key: "cloudflare", name: "Cloudflare", kind: "DNS · SSL · Firewall" },
+  { key: "smtp", name: "SMTP / SendGrid", kind: "Email delivery" },
+  { key: "hosting", name: "Hosting provider", kind: "Renewals · Hostinger API" },
+];
 
-function adapters(organizationId: string): Record<string, Adapter> {
-  return {
-    psi: {
-      key: "psi",
-      async connect() {
-        if (!pagespeedConfigured()) return { status: "disconnected", detail: "Requires PAGESPEED_API_KEY" };
-        return { status: "connected", detail: "PageSpeed Insights key present" };
-      },
-      async disconnect() {
-        return { status: "disconnected" };
-      },
-      async test() {
-        if (!pagespeedConfigured()) return { ok: false, detail: "Requires integration: PAGESPEED_API_KEY" };
-        return { ok: true, detail: "API key is configured. Scans run on the slow monitor schedule." };
-      },
-      async health() {
-        return this.test();
-      },
-    },
-    smtp: {
-      key: "smtp",
-      async connect() {
-        if (!emailConfigured()) return { status: "disconnected", detail: "Requires SMTP_HOST" };
-        return { status: "connected", detail: "Application SMTP is configured for notifications" };
-      },
-      async disconnect() {
-        return { status: "disconnected" };
-      },
-      async test() {
-        if (!emailConfigured()) return { ok: false, detail: "Email notifications are not configured." };
-        return { ok: true, detail: `SMTP host ${env().SMTP_HOST}` };
-      },
-      async health() {
-        return this.test();
-      },
-    },
-    wp: {
-      key: "wp",
-      async connect() {
-        const n = await prisma.websiteConnection.count({ where: { website: { organizationId }, lastHeartbeatAt: { not: null } } });
-        return n ? { status: "connected", detail: `${n} agent(s) with a heartbeat` } : { status: "disconnected", detail: "Requires Web Solution Agent" };
-      },
-      async disconnect() {
-        return { status: "disconnected" };
-      },
-      async test() {
-        const n = await prisma.websiteConnection.count({ where: { website: { organizationId }, lastHeartbeatAt: { not: null } } });
-        return n ? { ok: true, detail: `${n} connected agent(s)` } : { ok: false, detail: "Requires Web Solution Agent" };
-      },
-      async health() {
-        return this.test();
-      },
-    },
-    gsc: {
-      key: "gsc",
-      async connect() {
-        return { status: "disconnected", detail: "Requires Google Search Console OAuth" };
-      },
-      async disconnect() {
-        return { status: "disconnected" };
-      },
-      async test() {
-        return { ok: false, detail: "Requires integration" };
-      },
-      async health() {
-        return this.test();
-      },
-    },
-    ga4: {
-      key: "ga4",
-      async connect() {
-        return { status: "disconnected", detail: "Requires Google Analytics OAuth" };
-      },
-      async disconnect() {
-        return { status: "disconnected" };
-      },
-      async test() {
-        return { ok: false, detail: "Requires integration" };
-      },
-      async health() {
-        return this.test();
-      },
-    },
-    cloudflare: {
-      key: "cloudflare",
-      async connect() {
-        if (!env().CLOUDFLARE_API_TOKEN) return { status: "disconnected", detail: "Requires CLOUDFLARE_API_TOKEN" };
-        return { status: "connected", detail: "Token present" };
-      },
-      async disconnect() {
-        return { status: "disconnected" };
-      },
-      async test() {
-        if (!env().CLOUDFLARE_API_TOKEN) return { ok: false, detail: "Requires integration" };
-        return { ok: true, detail: "Token configured" };
-      },
-      async health() {
-        return this.test();
-      },
-    },
-  };
+async function ensureCatalog(organizationId: string) {
+  for (const item of CATALOG) {
+    await prisma.integration.upsert({
+      where: { organizationId_key: { organizationId, key: item.key } },
+      create: { organizationId, ...item, status: STATUS.NOT_CONFIGURED },
+      update: { name: item.name, kind: item.kind },
+    });
+  }
+}
+
+function needsCredential(key: string, status: string) {
+  if (isPositiveStatus(status) || status === STATUS.CONNECTING) return false;
+  return ["psi", "smtp", "cloudflare", "hosting"].includes(key);
 }
 
 export async function GET() {
   return withTenant(async (tenant) => {
     assertCan(tenant, "integrations", "view");
+    await ensureCatalog(tenant.organization.id);
     const rows = await prisma.integration.findMany({ where: { organizationId: tenant.organization.id } });
-    const ad = adapters(tenant.organization.id);
+    const staleMs = 15 * 60 * 1000;
+    const agents = await prisma.websiteConnection.count({
+      where: { website: { organizationId: tenant.organization.id }, lastHeartbeatAt: { gte: new Date(Date.now() - staleMs) } },
+    });
     const data = [];
     for (const g of rows) {
-      const health = ad[g.key] ? await ad[g.key].health() : { ok: g.status === "connected", detail: g.lastError || "Unknown adapter" };
+      let status = g.status || STATUS.NOT_CONFIGURED;
+      if (g.key !== "wp" && (status === "disconnected" || (status === "connected" && !g.lastVerifiedAt && !g.lastTestAt))) {
+        status = STATUS.NOT_CONFIGURED;
+      }
+      let detail = g.lastError || "";
+      if (g.key === "wp") {
+        status = agents ? STATUS.HEALTHY : STATUS.NOT_CONFIGURED;
+        detail = agents ? `${agents} agent(s) with a recent heartbeat` : "Requires Web Solution Agent";
+      } else if (!detail) {
+        if (status === STATUS.HEALTHY) detail = "Last API verification succeeded.";
+        else if (status === STATUS.CONNECTED) detail = "Connected. Run a test or select a property to finish.";
+        else if (status === STATUS.CONNECTING) detail = "Select a property or zone to finish connecting.";
+        else if (status === STATUS.NOT_CONFIGURED) detail = "Not configured.";
+      }
+      const resources = ((g.configJson as { resources?: { id: string; name: string }[]; zones?: { id: string; name: string }[]; services?: { name: string }[] } | null) || {});
       data.push({
         id: g.id,
         key: g.key,
         name: g.name,
         kind: g.kind,
-        status: health.ok ? "connected" : "disconnected",
-        detail: health.detail,
+        status,
+        statusLabel: g.key === "wp" ? (agents ? "Connected" : "Not Configured") : publicStatusLabel(status),
+        detail,
         lastTestAt: g.lastTestAt,
+        lastVerifiedAt: g.lastVerifiedAt,
+        lastSyncAt: g.lastSyncAt,
+        selectedResource: g.selectedResource,
+        needsCredential: needsCredential(g.key, status),
+        needsResource: status === STATUS.CONNECTING,
+        oauth: (g.key === "gsc" || g.key === "ga4") && googleLoginConfigured(),
+        oauthMissing: (g.key === "gsc" || g.key === "ga4") && !googleLoginConfigured(),
+        resources: resources.resources || resources.zones || (resources.services || []).map((s) => ({ id: s.name, name: s.name })),
+        fields:
+          g.key === "psi"
+            ? ["apiKey"]
+            : g.key === "cloudflare"
+              ? ["apiToken"]
+              : g.key === "hosting"
+                ? ["apiToken"]
+                : g.key === "smtp"
+                  ? ["host", "port", "user", "pass", "from"]
+                  : [],
       });
     }
-    return { data };
+    return { data, googleOAuth: googleLoginConfigured(), appUrl: env().APP_URL };
   });
 }
 
 export async function POST(req: NextRequest) {
   return withTenant(async (tenant) => {
     assertCan(tenant, "integrations", "manage");
-    const body = z.object({ id: z.string(), action: z.enum(["connect", "disconnect", "test"]) }).parse(await req.json());
+    await ensureCatalog(tenant.organization.id);
+    const body = z
+      .object({
+        id: z.string(),
+        action: z.enum(["connect", "disconnect", "test", "sendTest", "select"]),
+        credentials: z
+          .object({
+            apiKey: z.string().optional(),
+            apiToken: z.string().optional(),
+            host: z.string().optional(),
+            port: z.coerce.number().optional(),
+            user: z.string().optional(),
+            pass: z.string().optional(),
+            from: z.string().optional(),
+            secure: z.boolean().optional(),
+            provider: z.string().optional(),
+          })
+          .optional(),
+        resourceId: z.string().optional(),
+        to: z.string().email().optional(),
+      })
+      .parse(await req.json());
     const row = await prisma.integration.findFirst({ where: { id: body.id, organizationId: tenant.organization.id } });
     if (!row) throw new HttpError(404, "Integration not found");
-    const ad = adapters(tenant.organization.id)[row.key];
-    if (!ad) throw new HttpError(400, "This integration has no adapter");
-    if (body.action === "test") {
-      const result = await ad.test();
-      await prisma.integration.update({
-        where: { id: row.id },
-        data: { lastTestAt: new Date(), lastError: result.ok ? null : result.detail, status: result.ok ? "connected" : "disconnected" },
+    const org = tenant.organization.id;
+
+    if (body.action === "disconnect") {
+      await clearCreds(org, row.key);
+      return { ok: true, message: `${row.name} disconnected` };
+    }
+
+    if (body.action === "select" && body.resourceId) {
+      if (row.key === "gsc" || row.key === "ga4") {
+        const result = await selectGoogleResource(org, row.key, body.resourceId);
+        return { ok: result.ok, message: result.ok ? "Property verified" : "Property verification failed" };
+      }
+      if (row.key === "cloudflare") {
+        const result = await selectCloudflareZone(org, body.resourceId);
+        return { ok: result.ok, message: result.ok ? `Zone ${result.zone?.name} verified` : result.detail };
+      }
+    }
+
+    if (body.action === "sendTest") {
+      if (row.key !== "smtp") throw new HttpError(400, "Test email is only for SMTP");
+      const result = await sendTestEmail(org, body.to || tenant.user.email);
+      return { ok: result.ok, message: result.detail };
+    }
+
+    if (row.key === "psi") {
+      const result = await connectPagespeed(org, body.credentials?.apiKey);
+      return { ok: result.ok, message: result.detail };
+    }
+    if (row.key === "smtp") {
+      if (body.action === "test") {
+        const settings = await orgSmtp(org);
+        if (!settings) return { ok: false, message: "Email notifications are not configured." };
+        const result = await verifySmtp(settings);
+        await prisma.integration.update({
+          where: { id: row.id },
+          data: { status: result.ok ? STATUS.CONNECTED : STATUS.ERROR, lastTestAt: new Date(), lastError: result.ok ? null : result.detail },
+        });
+        return { ok: result.ok, message: result.detail };
+      }
+      const result = await connectOrgSmtp(org, {
+        host: body.credentials?.host,
+        port: body.credentials?.port,
+        user: body.credentials?.user,
+        pass: body.credentials?.pass,
+        from: body.credentials?.from,
+        secure: body.credentials?.secure,
       });
       return { ok: result.ok, message: result.detail };
     }
-    if (body.action === "disconnect") {
-      const result = await ad.disconnect();
-      await prisma.integration.update({ where: { id: row.id }, data: { status: result.status, credentialsEnc: null } });
-      return { ok: true };
+    if (row.key === "cloudflare") {
+      if (body.action === "test") {
+        const { readCreds } = await import("@/lib/integrations/secrets");
+        const creds = await readCreds(org, "cloudflare");
+        const token = creds.apiToken || env().CLOUDFLARE_API_TOKEN;
+        if (!token) return { ok: false, message: "Cloudflare API token is required" };
+        const result = await cloudflareVerify(token);
+        await prisma.integration.update({
+          where: { id: row.id },
+          data: { status: result.ok ? STATUS.CONNECTED : STATUS.ERROR, lastTestAt: new Date(), lastError: result.ok ? null : result.detail },
+        });
+        return { ok: result.ok, message: result.detail };
+      }
+      const result = await connectCloudflare(org, body.credentials?.apiToken);
+      return { ok: result.ok, message: result.detail, zones: result.ok ? (result as { zones?: unknown }).zones : undefined };
     }
-    const result = await ad.connect();
-    await prisma.integration.update({
-      where: { id: row.id },
-      data: { status: result.status, lastSyncAt: new Date(), lastError: result.status === "connected" ? null : result.detail },
-    });
-    return { ok: result.status === "connected", message: result.detail };
+    if (row.key === "hosting") {
+      const result = await connectHosting(org, { apiToken: body.credentials?.apiToken, provider: body.credentials?.provider || "hostinger" });
+      return { ok: result.ok, message: result.detail };
+    }
+    if (row.key === "gsc" || row.key === "ga4") {
+      if (!googleLoginConfigured()) return { ok: false, message: "Google OAuth is not configured (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET)." };
+      return { ok: true, redirect: googleAuthUrl(org, row.key) };
+    }
+    if (row.key === "wp") {
+      return { ok: false, message: "Install the Web Solution Agent on a WordPress site, then use Test Connection on the website." };
+    }
+    throw new HttpError(400, "This integration has no adapter");
   });
 }

@@ -1,12 +1,14 @@
 import { env } from "../env";
-import { ctaButton, emailShell, sendEmail } from "./mailer";
+import { ctaButton, emailShell } from "./mailer";
+import { sendAndLog } from "./delivery";
 
 const app = () => env().APP_URL;
 
 export async function sendVerificationEmail(to: string, token: string) {
   const href = `${app()}/verify-email?token=${encodeURIComponent(token)}`;
-  return sendEmail({
+  return sendAndLog({
     to,
+    type: "verify-email",
     subject: "Verify your email — Web Solution",
     html: emailShell(`
       <h1 style="font-size:22px;margin:0 0 8px">Verify your email</h1>
@@ -18,8 +20,9 @@ export async function sendVerificationEmail(to: string, token: string) {
 
 export async function sendPasswordResetEmail(to: string, token: string) {
   const href = `${app()}/reset-password?token=${encodeURIComponent(token)}`;
-  return sendEmail({
+  return sendAndLog({
     to,
+    type: "password-reset",
     subject: "Reset your password — Web Solution",
     html: emailShell(`
       <h1 style="font-size:22px;margin:0 0 8px">Reset your password</h1>
@@ -32,8 +35,9 @@ export async function sendPasswordResetEmail(to: string, token: string) {
 
 export async function sendEmailChangeVerify(to: string, token: string) {
   const href = `${app()}/verify-email-change?token=${encodeURIComponent(token)}`;
-  return sendEmail({
+  return sendAndLog({
     to,
+    type: "email-change-verify",
     subject: "Confirm your new email — Web Solution",
     html: emailShell(`
       <h1 style="font-size:22px;margin:0 0 8px">Confirm your new email</h1>
@@ -44,8 +48,9 @@ export async function sendEmailChangeVerify(to: string, token: string) {
 }
 
 export async function sendEmailChangeNotice(oldEmail: string, newEmail: string) {
-  return sendEmail({
+  return sendAndLog({
     to: oldEmail,
+    type: "email-change-notice",
     subject: "Your Web Solution email is changing",
     html: emailShell(`
       <h1 style="font-size:22px;margin:0 0 8px">Email change requested</h1>
@@ -57,8 +62,9 @@ export async function sendEmailChangeNotice(oldEmail: string, newEmail: string) 
 
 export async function sendInviteEmail(to: string, orgName: string, token: string, role: string) {
   const href = `${app()}/invite/${encodeURIComponent(token)}`;
-  return sendEmail({
+  return sendAndLog({
     to,
+    type: "invite",
     subject: `You're invited to ${orgName} on Web Solution`,
     html: emailShell(`
       <h1 style="font-size:22px;margin:0 0 8px">Join ${orgName}</h1>
@@ -79,9 +85,15 @@ export async function sendAlertEmail(opts: {
   button: string;
   href: string;
   color: string;
+  organizationId?: string;
+  websiteId?: string;
+  type?: string;
 }) {
-  return sendEmail({
+  return sendAndLog({
     to: opts.to,
+    type: opts.type || "alert",
+    organizationId: opts.organizationId,
+    websiteId: opts.websiteId,
     subject: opts.subject,
     html: emailShell(`
       <p>Hello,</p>

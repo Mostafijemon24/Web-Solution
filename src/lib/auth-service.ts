@@ -78,12 +78,13 @@ export async function createOrganizationForOwner(userId: string, name: string) {
   await prisma.healthWeightConfig.create({ data: { organizationId: org.id } });
   await prisma.bruteForceConfig.create({ data: { organizationId: org.id } });
   const defaultIntegrations = [
-    { key: "wp", name: "WordPress Agent", kind: "Companion plugin", status: "disconnected" },
-    { key: "gsc", name: "Google Search Console", kind: "OAuth · Search data", status: "disconnected" },
-    { key: "ga4", name: "Google Analytics 4", kind: "OAuth · Traffic", status: "disconnected" },
-    { key: "psi", name: "PageSpeed Insights", kind: "Performance", status: "disconnected" },
-    { key: "cloudflare", name: "Cloudflare", kind: "DNS · SSL · Firewall", status: "disconnected" },
-    { key: "smtp", name: "SMTP / SendGrid", kind: "Email delivery", status: "disconnected" },
+    { key: "wp", name: "WordPress Agent", kind: "Companion plugin", status: "not_configured" },
+    { key: "gsc", name: "Google Search Console", kind: "OAuth · Search data", status: "not_configured" },
+    { key: "ga4", name: "Google Analytics 4", kind: "OAuth · Traffic", status: "not_configured" },
+    { key: "psi", name: "PageSpeed Insights", kind: "Performance", status: "not_configured" },
+    { key: "cloudflare", name: "Cloudflare", kind: "DNS · SSL · Firewall", status: "not_configured" },
+    { key: "smtp", name: "SMTP / SendGrid", kind: "Email delivery", status: "not_configured" },
+    { key: "hosting", name: "Hosting provider", kind: "Renewals · Hostinger API", status: "not_configured" },
   ];
   await prisma.integration.createMany({
     data: defaultIntegrations.map((i) => ({ organizationId: org.id, ...i })),

@@ -1,7 +1,9 @@
 import { NotificationChannel, Prisma, Severity } from "@prisma/client";
 import { prisma } from "../db";
-import { emailConfigured, env } from "../env";
+import { env } from "../env";
 import { sendAlertEmail } from "../email/templates";
+import { smtpPublicStatus } from "../integrations/smtp";
+import { STATUS } from "../integrations/secrets";
 
 const DEDUPE_MS = 30 * 60 * 1000;
 
@@ -55,7 +57,9 @@ export async function notifyOrg(opts: {
   });
 
   if (opts.email) {
-    if (!emailConfigured()) {
+    const smtpStatus = await smtpPublicStatus(opts.organizationId);
+    const canSend = smtpStatus === STATUS.CONNECTED || smtpStatus === STATUS.HEALTHY;
+    if (!canSend) {
       return { deduped: false, emailSkipped: true as const };
     }
     const rules = await prisma.notificationRule.findMany({
@@ -81,6 +85,8 @@ export async function notifyOrg(opts: {
         button: opts.email.button,
         href: `${env().APP_URL}${opts.href || "/notifications"}`,
         color: opts.email.color,
+        organizationId: opts.organizationId,
+        type: opts.category,
       });
     }
   }

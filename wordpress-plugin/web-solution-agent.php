@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Web Solution Monitoring Agent
  * Description: Authenticated telemetry for Web Solution — handshake, users, logins, file integrity and malware heuristics. Never stores WordPress admin passwords on Web Solution.
- * Version: 1.1.0
+ * Version: 1.2.0
  * Author: Web Solution
  */
 
@@ -10,7 +10,7 @@ if (!defined('ABSPATH')) exit;
 
 class Web_Solution_Agent {
   const OPTION = 'web_solution_agent';
-  const VERSION = '1.1.0';
+  const VERSION = '1.2.0';
 
   public static function init() {
     add_action('admin_menu', [__CLASS__, 'menu']);
@@ -112,6 +112,7 @@ class Web_Solution_Agent {
       'plugins' => $plugins,
       'files' => self::file_payload(),
       'users' => self::users_payload(),
+      'backups' => self::backups_payload(),
     ]);
   }
 
@@ -171,7 +172,7 @@ class Web_Solution_Agent {
         $scanned++;
         $content = @file_get_contents($file->getPathname(), false, null, 0, 80000);
         if ($content === false) continue;
-        if (preg_match('/eval\s*\(\s*base64_decode|gzinflate\s*\(\s*base64_decode|FilesMan|c99shell|assert\s*\(\s*\$_|system\s*\(\s*\$_/i', $content) || preg_match('#wp-content/uploads/.+\.php$#i', $rel)) {
+        if (preg_match('/eval\s*\(\s*base64_decode|gzinflate\s*\(\s*base64_decode|FilesMan|c99shell|assert\s*\(\s*\$_|system\s*\(\s*\$_|WS-MALWARE-TEST-FIXTURE|passthru\s*\(\s*\$_/i', $content) || preg_match('#wp-content/uploads/.+\.php$#i', $rel)) {
           $samples[] = ['path' => $rel, 'content' => $content];
         }
         if ($scanned > 300) break 2;
@@ -186,6 +187,40 @@ class Web_Solution_Agent {
         'samples' => $samples,
       ],
     ]);
+  }
+
+  public static function backups_payload() {
+    $out = [];
+    if (function_exists('is_plugin_active') && is_plugin_active('updraftplus/updraftplus.php')) {
+      $hist = get_option('updraft_backup_history', []);
+      if (is_array($hist)) {
+        foreach ($hist as $key => $job) {
+          $ts = is_numeric($key) ? (int) $key : (isset($job['backup_time']) ? (int) $job['backup_time'] : 0);
+          if (!$ts) continue;
+          $out[] = [
+            'kind' => 'full',
+            'success' => true,
+            'takenAt' => gmdate('c', $ts),
+            'provider' => 'UpdraftPlus',
+            'sizeBytes' => isset($job['size']) ? (int) $job['size'] : null,
+          ];
+        }
+      }
+    }
+    $dir = WP_CONTENT_DIR . '/updraft';
+    if (is_dir($dir)) {
+      $latest = 0;
+      $size = 0;
+      foreach (glob($dir.'/*') ?: [] as $f) {
+        if (!is_file($f)) continue;
+        $mtime = filemtime($f);
+        if ($mtime > $latest) { $latest = $mtime; $size = filesize($f); }
+      }
+      if ($latest && !$out) {
+        $out[] = ['kind' => 'file', 'success' => true, 'takenAt' => gmdate('c', $latest), 'provider' => 'UpdraftPlus', 'sizeBytes' => $size];
+      }
+    }
+    return $out;
   }
 
   public static function on_user_register($user_id) {

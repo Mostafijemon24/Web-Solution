@@ -3,7 +3,6 @@ import { prisma } from "./db";
 import { TenantContext } from "./auth";
 import { band, daysUntil } from "./health/score";
 import { roleLabel } from "./rbac";
-import { emailConfigured } from "./env";
 import { agentDisplay, displayStatus } from "./monitoring/status";
 import { pagespeedConfigured } from "./monitoring/pagespeed";
 import { PLAN_CATALOG } from "./billing/provider";
@@ -44,6 +43,8 @@ export async function loadShell(tenant: TenantContext) {
   });
   const user = await prisma.user.findUnique({ where: { id: tenant.user.id } });
   const pref = await prisma.userPreference.findUnique({ where: { userId: tenant.user.id } });
+  const smtp = await prisma.integration.findUnique({ where: { organizationId_key: { organizationId: tenant.organization.id, key: "smtp" } } });
+  const psi = await prisma.integration.findUnique({ where: { organizationId_key: { organizationId: tenant.organization.id, key: "psi" } } });
   return {
     user: {
       id: tenant.user.id,
@@ -78,8 +79,9 @@ export async function loadShell(tenant: TenantContext) {
     theme: pref?.theme || "light",
     roleView: pref?.roleView || (tenant.membership.role === Role.VIEWER ? "client" : "admin"),
     googleOAuth: Boolean(process.env.GOOGLE_CLIENT_ID),
-    emailConfigured: emailConfigured(),
-    pagespeedConfigured: pagespeedConfigured(),
+    emailConfigured: smtp?.status === "connected" || smtp?.status === "healthy",
+    emailVerified: smtp?.status === "healthy",
+    pagespeedConfigured: psi?.status === "connected" || psi?.status === "healthy" || pagespeedConfigured(),
     profile: {
       bio: user?.bio,
       phone: user?.phone,

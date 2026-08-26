@@ -92,7 +92,7 @@ export async function GET(req: NextRequest) {
       source: "Agent signature/heuristic scan",
       lastChecked: sites.find((s) => s.malwareScans[0]?.completedAt)?.malwareScans[0]?.completedAt ? timeAgo(sites.find((s) => s.malwareScans[0]?.completedAt)!.malwareScans[0]!.completedAt!) : "Never",
       coverage: `${sites.filter((s) => s.malwareScans[0]).length} sites scanned`,
-      limitations: "No scan means status is Not configured — never shown as healthy.",
+      limitations: "Signature and heuristic analysis only — not enterprise antivirus. No scan means Not configured. Completed scans say No threats detected in last scan, never malware-free.",
       metrics: [{ value: sites.filter((s) => s.malwareScans[0]).length, label: "Scanned", k: "ok" }],
       issues: sites.filter((s) => !s.malwareScans[0]).map((s) => ({ text: `${s.name} — scanner not configured`, tag: "Not configured", k: "gray" })),
     };

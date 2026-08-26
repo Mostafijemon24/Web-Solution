@@ -14,7 +14,6 @@ import {
   uptimeAfterCheck,
 } from "./classify";
 import { dnsChanged, resolveDns, smtpConnect } from "./dns-smtp";
-import { pagespeedConfigured, runPageSpeed } from "./pagespeed";
 import { probeUrl } from "./probe";
 import { runJob } from "./jobs";
 
@@ -478,17 +477,25 @@ export async function checkRobots(websiteId: string, url: string) {
   }
 }
 
-export async function checkPageSpeed(websiteId: string, url: string) {
-  if (!pagespeedConfigured()) {
+export async function checkPageSpeed(websiteId: string, url: string, organizationId: string) {
+  const { resolvePagespeedKey, pagespeedReady, runPageSpeed } = await import("../integrations/pagespeed");
+  const ready = await pagespeedReady(organizationId);
+  if (!ready) {
     await prisma.performanceCheck.upsert({
       where: { websiteId },
-      create: { websiteId, source: "http", lastError: "PageSpeed API key is not configured", lastCheckedAt: new Date() },
-      update: { lastError: "PageSpeed API key is not configured" },
+      create: { websiteId, source: "http", lastError: "PageSpeed is not configured", lastCheckedAt: new Date() },
+      update: { lastError: "PageSpeed is not configured" },
     });
     return { configured: false };
   }
+  const cfg = await orgConfig(organizationId);
+  const last = await prisma.performanceHistory.findFirst({ where: { websiteId }, orderBy: { capturedAt: "desc" } });
+  if (last && Date.now() - last.capturedAt.getTime() < cfg.pagespeedIntervalHours * 3600000) {
+    return { configured: true, skipped: true };
+  }
+  const key = await resolvePagespeedKey(organizationId);
   try {
-    const psi = await runPageSpeed(url);
+    const psi = await runPageSpeed(url, key, "mobile");
     await prisma.performanceCheck.upsert({
       where: { websiteId },
       create: {
@@ -521,6 +528,22 @@ export async function checkPageSpeed(websiteId: string, url: string) {
         psiCapturedAt: new Date(),
         lastCheckedAt: new Date(),
         lastError: null,
+      },
+    });
+    await prisma.performanceHistory.create({
+      data: {
+        websiteId,
+        strategy: "mobile",
+        url,
+        performance: psi.performance,
+        accessibility: psi.accessibility,
+        bestPractices: psi.bestPractices,
+        seo: psi.seo,
+        lcpMs: psi.lcpMs,
+        inpMs: psi.inpMs,
+        cls: psi.cls,
+        fcpMs: psi.fcpMs,
+        ttfbMs: psi.ttfbMs,
       },
     });
     await prisma.monitoringCheck.create({
@@ -771,7 +794,7 @@ export async function runWebsiteMonitor(websiteId: string, opts?: { includeSlow?
         evidence: { mxHealthy: smtp.mxHealthy, smtpConnectOk: smtp.smtpConnectOk },
       });
     }
-    await checkPageSpeed(websiteId, site.url);
+    await checkPageSpeed(websiteId, site.url, site.organizationId);
   }
 
   const authoritative = [
