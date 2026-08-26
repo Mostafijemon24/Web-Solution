@@ -35,7 +35,7 @@ export function middleware(req: NextRequest) {
   if (!session) {
     const origin = process.env.APP_URL || req.nextUrl.origin;
     const url = new URL("/login", origin);
-    url.searchParams.set("next", pathname);
+    if (pathname !== "/") url.searchParams.set("next", pathname);
     return NextResponse.redirect(url);
   }
   return NextResponse.next();
