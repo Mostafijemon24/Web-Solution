@@ -50,6 +50,41 @@ export function WebsiteDetailView() {
           <div style={{ display: "inline-block", marginTop: 6, fontSize: 13, fontWeight: 800, color: kColor(k), background: kSoft(k), padding: "5px 14px", borderRadius: 20 }}>{String(data.scoreBand)}</div>
         </div>
       </div>
+      {Boolean((data as { expiry?: { domain: Record<string, unknown>; hosting: Record<string, unknown> } }).expiry) && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(260px,1fr))", gap: 14 }}>
+          {(() => {
+            const expiry = (data as { expiry: { domain: Record<string, string | number | boolean | null>; hosting: Record<string, string | number | boolean | null> } }).expiry;
+            const d = expiry.domain;
+            const h = expiry.hosting;
+            return (
+              <>
+                <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderTop: "4px solid var(--accent)", borderRadius: 14, boxShadow: "var(--shadow)", padding: 18 }}>
+                  <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: ".06em", color: "var(--muted)" }}>DOMAIN</div>
+                  <div style={{ fontWeight: 800, fontSize: 18, marginTop: 4 }}>{String(d.name)}</div>
+                  <div style={{ marginTop: 10 }}>Expires: <strong>{d.expiresAt ? String(d.expiresAt) : "Unknown"}</strong></div>
+                  <div style={{ fontWeight: 800, marginTop: 4 }}>{String(d.daysLabel)}</div>
+                  <div style={{ fontSize: 13, color: "var(--muted)", marginTop: 8 }}>Registrar: {String(d.registrar)}</div>
+                  <div style={{ fontSize: 13, color: "var(--muted)" }}>Source: {String(d.source)}</div>
+                  <div style={{ fontSize: 13, color: "var(--muted)" }}>Last checked: {String(d.lastChecked)}</div>
+                  <div style={{ fontSize: 13, color: "var(--muted)" }}>Last verified: {String(d.lastVerified)}</div>
+                  {Boolean(d.discrepancy) && <div style={{ marginTop: 8, fontSize: 13, fontWeight: 700, color: "var(--warn)" }}>Portfolio {String(d.expiresAt)} ≠ renewal {String(d.renewalExpiresAt)}. Not chosen silently.</div>}
+                  {Boolean(d.lastError) && !d.discrepancy && <div style={{ marginTop: 8, fontSize: 13, color: "var(--warn)" }}>{String(d.lastError)}</div>}
+                </div>
+                <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderTop: "4px solid var(--accent)", borderRadius: 14, boxShadow: "var(--shadow)", padding: 18 }}>
+                  <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: ".06em", color: "var(--muted)" }}>HOSTING</div>
+                  <div style={{ fontWeight: 800, fontSize: 18, marginTop: 4 }}>{String(h.provider)}{h.plan ? ` · ${String(h.plan)}` : ""}</div>
+                  <div style={{ marginTop: 10 }}>Expires: <strong>{h.expiresAt ? String(h.expiresAt) : "Unknown"}</strong></div>
+                  <div style={{ fontWeight: 800, marginTop: 4 }}>{String(h.daysLabel)}</div>
+                  <div style={{ fontSize: 13, color: "var(--muted)", marginTop: 8 }}>Source: {String(h.source)}</div>
+                  <div style={{ fontSize: 13, color: "var(--muted)" }}>Last checked: {String(h.lastChecked)}</div>
+                  <div style={{ fontSize: 13, color: "var(--muted)" }}>Last verified: {String(h.lastVerified)}</div>
+                  {Boolean(h.lastError) && <div style={{ marginTop: 8, fontSize: 13, color: "var(--warn)" }}>{String(h.lastError)}</div>}
+                </div>
+              </>
+            );
+          })()}
+        </div>
+      )}
       <div data-tour="det-breakdown" style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 22 }}>
         <h3 style={{ margin: "0 0 4px", fontSize: 18, fontWeight: 800 }}>What makes up this score</h3>
         <p style={{ margin: "0 0 16px", fontSize: 14, color: "var(--muted)" }}>Each area is weighted. Big problems pull the whole score down.</p>
@@ -75,15 +110,24 @@ export function WebsiteDetailView() {
               </div>
               <div style={{ fontSize: 13, fontWeight: 800, color: kColor(ck) }}>{c.statusLabel}</div>
               <div style={{ fontSize: 13, color: "var(--muted)", marginTop: 3 }}>{c.human}</div>
-              {(c as { source?: string }).source && <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>Source: {(c as { source?: string }).source}</div>}
+              {(c as { source?: string; lastChecked?: string }).source && (
+                <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 4 }}>
+                  Source: {(c as { source?: string }).source}
+                  {(c as { lastChecked?: string }).lastChecked ? ` · Last checked ${(c as { lastChecked?: string }).lastChecked}` : ""}
+                </div>
+              )}
             </div>
           );
         })}
       </div>
       <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 20 }}>
         <h3 style={{ margin: "0 0 6px", fontSize: 16, fontWeight: 800 }}>Hosting expiration</h3>
-        <p style={{ margin: "0 0 14px", fontSize: 13, color: "var(--muted)" }}>Enter a date from your hosting invoice. Manually entered dates are not independently verified. Scheduled alerts fire at 30, 14, 7 and 1 day.</p>
-        <HostingForm websiteId={String(id)} />
+        <p style={{ margin: "0 0 14px", fontSize: 13, color: "var(--muted)" }}>
+          {data.hostingLocked
+            ? "This hosting date came from the Hostinger API and cannot be overwritten by a manual date. Last known API expiration is kept if Hostinger is unreachable."
+            : "Enter a date from your hosting invoice only when the provider is not Hostinger. Manually entered dates are not independently verified."}
+        </p>
+        <HostingForm websiteId={String(id)} locked={Boolean(data.hostingLocked)} services={((data.hostingServices as { id?: string; name: string }[]) || [])} />
         <MaintenanceForm websiteId={String(id)} />
       </div>
       <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 20 }}>
@@ -94,41 +138,69 @@ export function WebsiteDetailView() {
   );
 }
 
-function HostingForm({ websiteId }: { websiteId: string }) {
+function HostingForm({ websiteId, locked, services }: { websiteId: string; locked: boolean; services: { id?: string; name: string }[] }) {
   const [provider, setProvider] = useState("");
   const [plan, setPlan] = useState("");
   const [expiresAt, setExpiresAt] = useState("");
   const [autoRenew, setAutoRenew] = useState(false);
+  const [serviceId, setServiceId] = useState("");
   const [msg, setMsg] = useState("");
   return (
     <div>
       {msg && <div style={{ marginBottom: 10, fontSize: 13, fontWeight: 700, color: "var(--ok)" }}>{msg}</div>}
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 12 }}>
-        <div>
-          <label style={labelStyle}>Provider</label>
-          <input value={provider} onChange={(e) => setProvider(e.target.value)} placeholder="Hostinger" style={inputStyle} />
+      {services.length > 0 && (
+        <div style={{ marginBottom: 12 }}>
+          <label style={labelStyle}>Map Hostinger hosting subscription</label>
+          <select value={serviceId} onChange={(e) => setServiceId(e.target.value)} style={inputStyle}>
+            <option value="">Select a Hostinger subscription…</option>
+            {services.map((s) => (
+              <option key={s.id || s.name} value={s.id || s.name}>{s.name}</option>
+            ))}
+          </select>
+          <button
+            onClick={async () => {
+              if (!serviceId) return;
+              await api("/api/v1/renewals", { method: "POST", body: JSON.stringify({ websiteId, subscriptionId: serviceId }) });
+              setMsg("Website mapped to the selected Hostinger hosting subscription.");
+            }}
+            style={{ marginTop: 8, padding: "10px 16px", borderRadius: 11, border: "none", background: "var(--accent)", color: "#fff", font: "700 14px inherit", cursor: "pointer" }}
+          >
+            Save Hostinger mapping
+          </button>
         </div>
-        <div>
-          <label style={labelStyle}>Plan</label>
-          <input value={plan} onChange={(e) => setPlan(e.target.value)} placeholder="Business" style={inputStyle} />
-        </div>
-        <div>
-          <label style={labelStyle}>Expires</label>
-          <input type="date" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} style={inputStyle} />
-        </div>
-      </div>
-      <label style={{ display: "flex", alignItems: "center", gap: 8, margin: "12px 0", fontSize: 13, color: "var(--muted)" }}>
-        <input type="checkbox" checked={autoRenew} onChange={(e) => setAutoRenew(e.target.checked)} /> Auto-renew (as stated by the client — not verified)
-      </label>
-      <button
-        onClick={async () => {
-          await api("/api/v1/renewals", { method: "PATCH", body: JSON.stringify({ websiteId, provider, plan, expiresAt, autoRenew }) });
-          setMsg("Hosting date saved as manual data.");
-        }}
-        style={{ padding: "10px 16px", borderRadius: 11, border: "none", background: "var(--accent)", color: "#fff", font: "700 14px inherit", cursor: "pointer" }}
-      >
-        Save hosting date
-      </button>
+      )}
+      {locked ? (
+        <p style={{ fontSize: 13, color: "var(--muted)" }}>Manual hosting dates are disabled while a verified Hostinger API expiration exists.</p>
+      ) : (
+        <>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 12 }}>
+            <div>
+              <label style={labelStyle}>Provider</label>
+              <input value={provider} onChange={(e) => setProvider(e.target.value)} placeholder="Namecheap / other" style={inputStyle} />
+            </div>
+            <div>
+              <label style={labelStyle}>Plan</label>
+              <input value={plan} onChange={(e) => setPlan(e.target.value)} placeholder="Business" style={inputStyle} />
+            </div>
+            <div>
+              <label style={labelStyle}>Expires</label>
+              <input type="date" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} style={inputStyle} />
+            </div>
+          </div>
+          <label style={{ display: "flex", alignItems: "center", gap: 8, margin: "12px 0", fontSize: 13, color: "var(--muted)" }}>
+            <input type="checkbox" checked={autoRenew} onChange={(e) => setAutoRenew(e.target.checked)} /> Auto-renew (as stated by the client — not verified)
+          </label>
+          <button
+            onClick={async () => {
+              await api("/api/v1/renewals", { method: "PATCH", body: JSON.stringify({ websiteId, provider, plan, expiresAt, autoRenew }) });
+              setMsg("Hosting date saved as manual data.");
+            }}
+            style={{ padding: "10px 16px", borderRadius: 11, border: "none", background: "var(--accent)", color: "#fff", font: "700 14px inherit", cursor: "pointer" }}
+          >
+            Save hosting date
+          </button>
+        </>
+      )}
     </div>
   );
 }

@@ -1,10 +1,11 @@
 import { env } from "../lib/env";
-import { runAllMonitors, runSlowMonitors, markStaleAgents, runHostingAlerts } from "../lib/monitoring/engine";
+import { drainSlowJobs, runAllMonitors, runSlowMonitors, markStaleAgents, runHostingAlerts } from "../lib/monitoring/engine";
 import { prisma } from "../lib/db";
 import { sendAlertEmail } from "../lib/email/templates";
 import cron from "node-cron";
 import { runJob } from "../lib/monitoring/jobs";
 import { beat, runIntegrationSyncs } from "../lib/integrations/sync";
+import { runHostingerDomainSync, runHostingerSubscriptionSync } from "../lib/integrations/hostinger-sync";
 import { smtpPublicStatus } from "../lib/integrations/smtp";
 import { STATUS } from "../lib/integrations/secrets";
 
@@ -13,6 +14,7 @@ async function tick() {
   await beat("monitor-fast");
   await markStaleAgents();
   await runAllMonitors({ includeSlow: false });
+  await drainSlowJobs(8);
 }
 
 async function slowTick() {
@@ -69,6 +71,18 @@ async function main() {
   });
   cron.schedule("0 */6 * * *", () => {
     runJob("hosting-expiry-check", null, () => runHostingAlerts()).catch((err) => console.error("[worker] hosting", err));
+  });
+  cron.schedule("15 4 * * *", () => {
+    runJob("hostinger-subscription-sync", null, () => runHostingerSubscriptionSync()).catch((err) => console.error("[worker] hostinger-subscription-sync", err));
+  });
+  cron.schedule("25 4 * * *", () => {
+    runJob("hostinger-domain-sync", null, () => runHostingerDomainSync()).catch((err) => console.error("[worker] hostinger-domain-sync", err));
+  });
+  cron.schedule("20 */6 * * *", () => {
+    runJob("hostinger-subscription-sync", null, () => runHostingerSubscriptionSync({ approachingOnly: true })).catch((err) => console.error("[worker] hostinger-subscription-soon", err));
+  });
+  cron.schedule("35 */6 * * *", () => {
+    runJob("hostinger-domain-sync", null, () => runHostingerDomainSync({ approachingOnly: true })).catch((err) => console.error("[worker] hostinger-domain-soon", err));
   });
   cron.schedule("0 7 * * *", () => {
     dailyDigest().catch((err) => console.error("[worker] digest failed", err));

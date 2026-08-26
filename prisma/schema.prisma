@@ -91,6 +91,9 @@ enum RenewalType {
 
 enum DataSource {
   API
+  HOSTINGER_API
+  RDAP
+  UNKNOWN
   MANUAL
   IMPORTED
   AGENT
@@ -289,10 +292,12 @@ model Organization {
   healthWeights       HealthWeightConfig?
   bruteForceConfig    BruteForceConfig?
   monitorConfig       OrgMonitorConfig?
-  apiCredentials      ApiCredential[]
-  webhooks            WebhookEndpoint[]
-  emailLogs           EmailLog[]
-  cloudflareSnapshots CloudflareSnapshot[]
+  apiCredentials           ApiCredential[]
+  webhooks                 WebhookEndpoint[]
+  emailLogs                EmailLog[]
+  cloudflareSnapshots      CloudflareSnapshot[]
+  hostingerSubscriptions   HostingerSubscription[]
+  hostingerDomains         HostingerDomain[]
 }
 
 model Membership {
@@ -653,18 +658,25 @@ model MalwareEvent {
 }
 
 model DomainRecord {
-  id            String     @id @default(cuid())
-  websiteId     String     @unique
-  domain        String
-  registrar     String?
-  expiresAt     DateTime?
-  autoRenew     Boolean?
-  status        String?
-  nameservers   String[]
-  source        DataSource @default(API)
-  lastError     String?
-  lastCheckedAt DateTime?
-  updatedAt     DateTime   @updatedAt
+  id                 String     @id @default(cuid())
+  websiteId          String     @unique
+  domain             String
+  requestedHostname  String?
+  registrableDomain  String?
+  registrar          String?
+  expiresAt          DateTime?
+  lastKnownExpiresAt DateTime?
+  renewalExpiresAt   DateTime?
+  expiryDiscrepancy  Boolean    @default(false)
+  autoRenew          Boolean?
+  status             String?
+  nameservers        String[]
+  source             DataSource @default(API)
+  hostingerDomainId  String?
+  lastError          String?
+  lastCheckedAt      DateTime?
+  lastVerifiedAt     DateTime?
+  updatedAt          DateTime   @updatedAt
 
   website Website @relation(fields: [websiteId], references: [id], onDelete: Cascade)
 }
@@ -688,18 +700,23 @@ model CertificateRecord {
 }
 
 model HostingAccount {
-  id             String     @id @default(cuid())
-  websiteId      String     @unique
-  provider       String
-  plan           String?
-  startsAt       DateTime?
-  expiresAt      DateTime?
-  autoRenew      Boolean    @default(false)
-  status         String?
-  source         DataSource @default(MANUAL)
-  lastCheckedAt  DateTime?
-  lastVerifiedAt DateTime?
-  updatedAt      DateTime   @updatedAt
+  id                 String     @id @default(cuid())
+  websiteId          String     @unique
+  provider           String
+  plan               String?
+  serviceName        String?
+  subscriptionId     String?
+  startsAt           DateTime?
+  expiresAt          DateTime?
+  lastKnownExpiresAt DateTime?
+  nextBillingAt      DateTime?
+  autoRenew          Boolean    @default(false)
+  status             String?
+  source             DataSource @default(MANUAL)
+  lastError          String?
+  lastCheckedAt      DateTime?
+  lastVerifiedAt     DateTime?
+  updatedAt          DateTime   @updatedAt
 
   website Website @relation(fields: [websiteId], references: [id], onDelete: Cascade)
 }
@@ -800,12 +817,13 @@ model BackupRecord {
 }
 
 model AnalyticsSnapshot {
-  id        String   @id @default(cuid())
-  websiteId String
-  users     Int?
-  sessions  Int?
-  organic   Int?
-  payload   Json?
+  id         String   @id @default(cuid())
+  websiteId  String
+  users      Int?
+  sessions   Int?
+  organic    Int?
+  engagement Float?
+  payload    Json?
   capturedAt DateTime @default(now())
 
   website Website @relation(fields: [websiteId], references: [id], onDelete: Cascade)
@@ -818,6 +836,8 @@ model SearchConsoleSnapshot {
   websiteId   String
   clicks      Int?
   impressions Int?
+  ctr         Float?
+  position    Float?
   payload     Json?
   capturedAt  DateTime @default(now())
 
@@ -1125,6 +1145,48 @@ model CloudflareSnapshot {
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@index([organizationId, syncedAt])
+}
+
+/// Latest successful Hostinger billing subscription snapshot. Dashboard reads mapped HostingAccount rows, not this table live.
+model HostingerSubscription {
+  id             String    @id @default(cuid())
+  organizationId String
+  subscriptionId String
+  name           String
+  status         String
+  createdAtApi   DateTime?
+  expiresAt      DateTime?
+  nextBillingAt  DateTime?
+  autoRenew      Boolean   @default(false)
+  lastVerifiedAt DateTime
+  lastError      String?
+  updatedAt      DateTime  @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, subscriptionId])
+  @@index([organizationId, expiresAt])
+}
+
+/// Latest successful Hostinger domain portfolio snapshot. Mapped onto DomainRecord per website.
+model HostingerDomain {
+  id               String    @id @default(cuid())
+  organizationId   String
+  hostingerId      String?
+  domain           String
+  status           String?
+  createdAtApi     DateTime?
+  expiresAt        DateTime?
+  renewalExpiresAt DateTime?
+  discrepancy      Boolean   @default(false)
+  lastVerifiedAt   DateTime
+  lastError        String?
+  updatedAt        DateTime  @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, domain])
+  @@index([organizationId, expiresAt])
 }
 
 model WorkerHeartbeat {

@@ -28,12 +28,30 @@ export function pagespeedConfigured() {
 }
 
 export async function pagespeedReady(organizationId: string) {
-  const row = await prisma.integration.findUnique({ where: { organizationId_key: { organizationId, key: "psi" } } });
-  if (row?.status === STATUS.HEALTHY || row?.status === STATUS.CONNECTED) {
-    const key = await resolvePagespeedKey(organizationId);
-    return Boolean(key);
-  }
-  return false;
+  return Boolean(await resolvePagespeedKey(organizationId));
+}
+
+export async function recordPagespeedSuccess(organizationId: string) {
+  await prisma.integration.upsert({
+    where: { organizationId_key: { organizationId, key: "psi" } },
+    create: {
+      organizationId,
+      key: "psi",
+      name: "PageSpeed Insights",
+      kind: "Performance",
+      status: STATUS.HEALTHY,
+      lastTestAt: new Date(),
+      lastVerifiedAt: new Date(),
+      lastSyncAt: new Date(),
+    },
+    update: {
+      status: STATUS.HEALTHY,
+      lastTestAt: new Date(),
+      lastVerifiedAt: new Date(),
+      lastSyncAt: new Date(),
+      lastError: null,
+    },
+  });
 }
 
 function metricMs(audit: Record<string, { numericValue?: number } | undefined>, id: string) {
@@ -41,7 +59,7 @@ function metricMs(audit: Record<string, { numericValue?: number } | undefined>, 
   return typeof v === "number" ? Math.round(v) : null;
 }
 
-export async function runPageSpeed(url: string, key: string, strategy: "mobile" | "desktop" = "mobile"): Promise<PsiResult> {
+export async function runPageSpeed(url: string, key: string, strategy: "mobile" | "desktop" = "mobile", timeoutMs = 60_000): Promise<PsiResult> {
   if (!key) throw new Error("PageSpeed API key is not configured");
   const target = url.startsWith("http") ? url : `https://${url}`;
   const cats = ["PERFORMANCE", "ACCESSIBILITY", "BEST_PRACTICES", "SEO"];
@@ -50,7 +68,7 @@ export async function runPageSpeed(url: string, key: string, strategy: "mobile" 
   u.searchParams.set("key", key);
   u.searchParams.set("strategy", strategy);
   for (const c of cats) u.searchParams.append("category", c);
-  const res = await fetch(u, { signal: AbortSignal.timeout(env().MONITOR_REQUEST_TIMEOUT_MS + 45000) });
+  const res = await fetch(u, { signal: AbortSignal.timeout(timeoutMs) });
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     throw new Error(`PageSpeed ${res.status}${body.includes("API key") ? " — invalid API key" : ""}`);

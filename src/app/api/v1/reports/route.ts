@@ -98,11 +98,11 @@ export async function GET(req: NextRequest) {
     };
     const domain: ReportBlock = {
       name: "Renewals Report",
-      summary: "Domain dates from RDAP when available; hosting dates are manual unless an API is connected.",
-      source: "RDAP + manual hosting",
+      summary: "Domain dates from Hostinger API when the registrar is Hostinger, otherwise RDAP. Hosting dates from Hostinger subscriptions when the website is mapped to Hostinger hosting.",
+      source: "Hostinger API (HOSTINGER_API) or RDAP. Hosting never uses a domain expiration.",
       lastChecked: latestCheck ? timeAgo(latestCheck) : "Never",
       coverage: `${sites.filter((s) => s.domain?.expiresAt).length} domains with a date`,
-      limitations: "RDAP does not work for every TLD. Missing dates are unverified, not healthy.",
+      limitations: "RDAP looks up the registrable domain (not an arbitrary subdomain). Missing dates are unverified, not healthy.",
       metrics: [{ value: sites.filter((s) => s.domain?.expiresAt).length, label: "Dated", k: "ok" }],
       issues: sites.filter((s) => s.domain?.lastError && !s.domain.expiresAt).map((s) => ({ text: `${s.name} — ${s.domain?.lastError}`, tag: "Unverified", k: "warn" })),
     };

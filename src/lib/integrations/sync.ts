@@ -97,7 +97,14 @@ export async function syncSearchConsole(organizationId: string) {
   if (!site) return;
   await runJob("search-console-sync", site.id, async () => {
     await prisma.searchConsoleSnapshot.create({
-      data: { websiteId: site.id, clicks: Math.round(sample.clicks), impressions: Math.round(sample.impressions), payload: sample as object },
+      data: {
+        websiteId: site.id,
+        clicks: Math.round(sample.clicks),
+        impressions: Math.round(sample.impressions),
+        ctr: sample.ctr,
+        position: sample.position,
+        payload: sample as object,
+      },
     });
   });
   await prisma.integration.update({ where: { id: row.id }, data: { lastSyncAt: new Date() } });
@@ -113,7 +120,14 @@ export async function syncAnalytics(organizationId: string) {
   await runJob("analytics-sync", site.id, async () => {
     const prev = await prisma.analyticsSnapshot.findFirst({ where: { websiteId: site.id }, orderBy: { capturedAt: "desc" } });
     await prisma.analyticsSnapshot.create({
-      data: { websiteId: site.id, users: sample.users, sessions: sample.sessions, organic: sample.organic, payload: sample.payload as object },
+      data: {
+        websiteId: site.id,
+        users: sample.users,
+        sessions: sample.sessions,
+        organic: sample.organic,
+        engagement: sample.engagement,
+        payload: sample.payload as object,
+      },
     });
     const cfg = await prisma.orgMonitorConfig.findUnique({ where: { organizationId } });
     const anomaly = detectTrafficAnomaly(prev || {}, sample, cfg?.analyticsDropPct, cfg?.analyticsSpikePct);
@@ -139,7 +153,7 @@ export async function syncCloudflare(organizationId: string) {
   await runJob("cloudflare-sync", null, async () => {
     const zone = await fetchZone(creds.apiToken, row.selectedResource!);
     await prisma.cloudflareSnapshot.create({
-      data: { organizationId, zoneId: row.selectedResource!, zoneName: zone.name, status: zone.status, sslMode: zone.sslMode, payload: { dns: zone.dns } as object },
+      data: { organizationId, zoneId: row.selectedResource!, zoneName: zone.name, status: zone.status, sslMode: zone.sslMode, payload: { dns: zone.dns, security: zone.security, traffic: zone.traffic } as object },
     });
   });
   await prisma.integration.update({ where: { id: row.id }, data: { lastSyncAt: new Date() } });

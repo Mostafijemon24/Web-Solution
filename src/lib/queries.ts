@@ -6,9 +6,18 @@ import { roleLabel } from "./rbac";
 import { agentDisplay, displayStatus } from "./monitoring/status";
 import { pagespeedConfigured } from "./monitoring/pagespeed";
 import { PLAN_CATALOG } from "./billing/provider";
+import { dataSourceLabel, isLiveApiSource } from "./integrations/hostinger-map";
 
 function initial(name: string) {
   return (name.trim()[0] || "?").toUpperCase();
+}
+
+function hostFromUrl(url: string) {
+  try {
+    return new URL(url.startsWith("http") ? url : `https://${url}`).hostname;
+  } catch {
+    return url;
+  }
 }
 
 export function statusMeta(status: string) {
@@ -100,6 +109,7 @@ export async function loadDashboard(tenant: TenantContext) {
     include: {
       certificate: true,
       domain: true,
+      hosting: true,
       problems: { where: { open: true }, orderBy: { detectedAt: "desc" }, take: 1 },
       connection: true,
       smtp: true,
@@ -147,6 +157,7 @@ export async function loadDashboard(tenant: TenantContext) {
     portPrev,
     portBand: band(portScore),
     sites: sites.map((s) => presentWebsite(s)),
+    expiryCards: sites.map((s) => presentExpiryCards(s)),
     dashRenewals: renewals.slice(0, 4).map(presentRenewal),
     recent: notifications.slice(0, 4).map(presentNotif),
     secStats: [
@@ -182,7 +193,30 @@ export function presentWebsite(s: {
   healthScore: number | null;
   lastCheckedAt: Date | null;
   certificate?: { expiresAt: Date | null; lastCheckedAt?: Date | null; valid?: boolean } | null;
-  domain?: { expiresAt: Date | null; lastCheckedAt?: Date | null; lastError?: string | null } | null;
+  domain?: {
+    domain?: string;
+    registrableDomain?: string | null;
+    registrar?: string | null;
+    expiresAt: Date | null;
+    lastCheckedAt?: Date | null;
+    lastVerifiedAt?: Date | null;
+    lastError?: string | null;
+    source?: string | null;
+    expiryDiscrepancy?: boolean;
+    renewalExpiresAt?: Date | null;
+  } | null;
+  hosting?: {
+    provider?: string | null;
+    plan?: string | null;
+    serviceName?: string | null;
+    expiresAt?: Date | null;
+    lastCheckedAt?: Date | null;
+    lastVerifiedAt?: Date | null;
+    lastError?: string | null;
+    source?: string | null;
+    status?: string | null;
+    subscriptionId?: string | null;
+  } | null;
   problems?: { title: string; severity: string; id: string }[];
   connection?: {
     verifiedAt: Date | null;
@@ -230,6 +264,7 @@ export function presentWebsite(s: {
           ? "Not verified"
           : `${sslDays} days`,
     domainLabel: s.domain?.lastError && !s.domain.expiresAt ? "Could not verify" : domainDays == null ? "Unknown" : `${domainDays} days`,
+    hostingLabel: s.hosting?.expiresAt ? `${daysUntil(s.hosting.expiresAt)} days` : "Unknown",
     hasProblem: Boolean(problem),
     problemId: problem?.id,
     externalMonitoring: external,
@@ -245,23 +280,98 @@ export function presentWebsite(s: {
   };
 }
 
+export function presentExpiryCards(s: {
+  id: string;
+  name: string;
+  url: string;
+  domain?: {
+    domain?: string;
+    registrableDomain?: string | null;
+    registrar?: string | null;
+    expiresAt: Date | null;
+    lastCheckedAt?: Date | null;
+    lastVerifiedAt?: Date | null;
+    lastError?: string | null;
+    source?: string | null;
+    expiryDiscrepancy?: boolean;
+    renewalExpiresAt?: Date | null;
+  } | null;
+  hosting?: {
+    provider?: string | null;
+    plan?: string | null;
+    serviceName?: string | null;
+    expiresAt?: Date | null;
+    lastCheckedAt?: Date | null;
+    lastVerifiedAt?: Date | null;
+    lastError?: string | null;
+    source?: string | null;
+    status?: string | null;
+  } | null;
+}) {
+  const domainName = s.domain?.registrableDomain || s.domain?.domain || hostFromUrl(s.url);
+  const domainDays = daysUntil(s.domain?.expiresAt);
+  const hostingDays = daysUntil(s.hosting?.expiresAt);
+  const domainK = !s.domain?.expiresAt ? "gray" : (domainDays ?? 99) < 0 ? "crit" : (domainDays ?? 99) <= 7 ? "crit" : (domainDays ?? 99) <= 30 ? "warn" : "ok";
+  const hostingK = !s.hosting?.expiresAt ? "gray" : (hostingDays ?? 99) < 0 ? "crit" : (hostingDays ?? 99) <= 7 ? "crit" : (hostingDays ?? 99) <= 30 ? "warn" : "ok";
+  const lastVerifiedDomain = s.domain?.lastVerifiedAt || s.domain?.lastCheckedAt;
+  const lastVerifiedHosting = s.hosting?.lastVerifiedAt || s.hosting?.lastCheckedAt;
+  return {
+    websiteId: s.id,
+    websiteName: s.name,
+    domain: {
+      title: "DOMAIN",
+      name: domainName,
+      expiresAt: s.domain?.expiresAt ? s.domain.expiresAt.toISOString().slice(0, 10) : null,
+      daysRemaining: domainDays,
+      daysLabel: domainDays == null ? "Unknown" : domainDays < 0 ? "Expired" : `${domainDays} days remaining`,
+      registrar: s.domain?.registrar || "Unknown",
+      source: dataSourceLabel(s.domain?.source),
+      sourceKey: s.domain?.source || "UNKNOWN",
+      lastChecked: s.domain?.lastCheckedAt ? timeAgo(s.domain.lastCheckedAt) : "Never",
+      lastVerified: lastVerifiedDomain ? timeAgo(lastVerifiedDomain) : "Never",
+      lastError: s.domain?.lastError || null,
+      discrepancy: Boolean(s.domain?.expiryDiscrepancy),
+      renewalExpiresAt: s.domain?.renewalExpiresAt ? s.domain.renewalExpiresAt.toISOString().slice(0, 10) : null,
+      k: domainK,
+    },
+    hosting: {
+      title: "HOSTING",
+      provider: s.hosting?.provider === "HOSTINGER" ? "Hostinger" : s.hosting?.provider || "Unknown",
+      plan: s.hosting?.serviceName || s.hosting?.plan || null,
+      expiresAt: s.hosting?.expiresAt ? s.hosting.expiresAt.toISOString().slice(0, 10) : null,
+      daysRemaining: hostingDays,
+      daysLabel: hostingDays == null ? "Unknown" : hostingDays < 0 ? "Expired" : `${hostingDays} days remaining`,
+      source: dataSourceLabel(s.hosting?.source),
+      sourceKey: s.hosting?.source || "UNKNOWN",
+      lastChecked: s.hosting?.lastCheckedAt ? timeAgo(s.hosting.lastCheckedAt) : "Never",
+      lastVerified: lastVerifiedHosting ? timeAgo(lastVerifiedHosting) : "Never",
+      lastError: s.hosting?.lastError || null,
+      status: s.hosting?.status || null,
+      k: hostingK,
+    },
+  };
+}
+
 export function presentRenewal(r: { type: string; expiresAt: Date; provider: string | null; source: string; autoRenew: boolean; website: { id: string; name: string } }) {
   const days = daysUntil(r.expiresAt) ?? 0;
   const k = days <= 6 ? "crit" : days <= 14 ? "imp" : days <= 29 ? "warn" : "ok";
   const glyph = { DOMAIN: "🌐", SSL: "🔒", HOSTING: "🖥", LICENSE: "🧩" }[r.type] || "•";
+  const source = dataSourceLabel(r.source);
   return {
     websiteId: r.website.id,
     site: r.website.name,
     type: r.type[0] + r.type.slice(1).toLowerCase(),
     days,
     daysLabel: `${days} day${days === 1 ? "" : "s"}`,
-    provider: r.provider || "—",
-    source: r.source,
+    provider: r.provider === "HOSTINGER" ? "Hostinger" : r.provider || "—",
+    source,
+    sourceKey: r.source,
     auto: r.autoRenew,
     autoLabel: r.autoRenew ? "Auto-renew on" : "Auto-renew off",
     k,
     glyph,
     statusLabel: days <= 6 ? "Critical" : days <= 14 ? "High Priority" : days <= 29 ? "Warning" : "Healthy",
+    verified: isLiveApiSource(r.source),
   };
 }
 

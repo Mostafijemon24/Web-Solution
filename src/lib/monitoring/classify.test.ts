@@ -144,6 +144,11 @@ describe("status honesty", () => {
 describe("misc", () => {
   it("hosting slots and replay window", () => {
     expect(hostingAlertSlot(30)).toBe("30");
+    expect(hostingAlertSlot(14)).toBe("14");
+    expect(hostingAlertSlot(7)).toBe("7");
+    expect(hostingAlertSlot(3)).toBe("3");
+    expect(hostingAlertSlot(1)).toBe("1");
+    expect(hostingAlertSlot(-1)).toBe("expired");
     expect(hostingAlertSlot(90)).toBe(null);
     expect(replayTooOld(Date.now() - 10 * 60 * 1000)).toBe(true);
     expect(httpErrorKind(new Error("timeout"))).toBe("timeout");

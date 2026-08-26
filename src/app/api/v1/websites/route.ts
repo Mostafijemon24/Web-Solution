@@ -5,7 +5,8 @@ import { withTenant, HttpError } from "@/lib/http";
 import { assertCan } from "@/lib/rbac";
 import { presentWebsite } from "@/lib/queries";
 import { randomToken, sha256, tokenPreview } from "@/lib/crypto";
-import { runWebsiteMonitor } from "@/lib/monitoring/engine";
+import { drainSlowJobs, enqueueSlowChecks, runWebsiteMonitor } from "@/lib/monitoring/engine";
+import { runJob } from "@/lib/monitoring/jobs";
 import { ingestUrl, verifyWebsiteConnection } from "@/lib/monitoring/verify";
 import { AgentConnectionStatus } from "@prisma/client";
 
@@ -23,7 +24,7 @@ export async function GET() {
   return withTenant(async (tenant) => {
     const sites = await prisma.website.findMany({
       where: { organizationId: tenant.organization.id },
-      include: { certificate: true, domain: true, problems: { where: { open: true }, take: 1 }, connection: true, performance: true, smtp: true },
+      include: { certificate: true, domain: true, hosting: true, problems: { where: { open: true }, take: 1 }, connection: true, performance: true, smtp: true },
       orderBy: { name: "asc" },
     });
     return { data: sites.map(presentWebsite) };
@@ -132,7 +133,14 @@ export async function PATCH(req: NextRequest) {
       return { ok: result.connected, ...result, ingestUrl: ingestUrl(), sitePublicId: site.connection.sitePublicId };
     }
     if (body.scan) {
-      await runWebsiteMonitor(site.id, { includeSlow: true });
+      const { jobId } = await runJob("website-health-check", site.id, () => runWebsiteMonitor(site.id, { includeSlow: false }));
+      const queued = await enqueueSlowChecks(site.id);
+      void drainSlowJobs(6).catch((err) => console.error("[scan] slow drain", err));
+      return {
+        ok: true,
+        scanId: jobId,
+        status: queued.length ? "COMPLETED_WITH_PENDING_CHECKS" : "COMPLETED",
+      };
     }
     return { ok: true };
   });

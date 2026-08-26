@@ -37,6 +37,7 @@ const schema = z.object({
   AGENT_TOKEN_TTL_DAYS: z.coerce.number().default(365),
   PAGESPEED_API_KEY: z.string().optional().default(""),
   CLOUDFLARE_API_TOKEN: z.string().optional().default(""),
+  HOSTINGER_API_TOKEN: z.string().optional().default(""),
 });
 
 export type Env = z.infer<typeof schema>;

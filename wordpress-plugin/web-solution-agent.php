@@ -87,13 +87,14 @@ class Web_Solution_Agent {
   }
 
   public static function users_payload() {
-    $users = get_users(['fields' => ['ID', 'user_login', 'user_email', 'roles', 'user_registered']]);
+    $users = get_users(['fields' => 'all']);
     return array_map(function ($u) {
+      $roles = is_array($u->roles) ? $u->roles : [];
       return [
         'wpUserId' => (string) $u->ID,
         'username' => $u->user_login,
         'email' => $u->user_email,
-        'role' => is_array($u->roles) ? implode(',', $u->roles) : (string) $u->roles,
+        'role' => implode(',', $roles),
         'createdAt' => $u->user_registered,
       ];
     }, $users);
@@ -168,11 +169,13 @@ class Web_Solution_Agent {
         if (!$file->isFile()) continue;
         $rel = str_replace(ABSPATH, '', $file->getPathname());
         if (!preg_match('/\.(php|phtml|js)$/i', $rel)) continue;
+        if (strpos($rel, 'web-solution-agent') !== false) continue;
         if ($file->getSize() > 400000) continue;
         $scanned++;
         $content = @file_get_contents($file->getPathname(), false, null, 0, 80000);
         if ($content === false) continue;
-        if (preg_match('/eval\s*\(\s*base64_decode|gzinflate\s*\(\s*base64_decode|FilesMan|c99shell|assert\s*\(\s*\$_|system\s*\(\s*\$_|WS-MALWARE-TEST-FIXTURE|passthru\s*\(\s*\$_/i', $content) || preg_match('#wp-content/uploads/.+\.php$#i', $rel)) {
+        $fixture = 'WS-MALWARE-TEST-' . 'FIXTURE';
+        if (preg_match('/eval\s*\(\s*base64_decode|gzinflate\s*\(\s*base64_decode|FilesMan|c99shell|assert\s*\(\s*\$_|system\s*\(\s*\$_|passthru\s*\(\s*\$_/i', $content) || strpos($content, $fixture) !== false || preg_match('#wp-content/uploads/.+\.php$#i', $rel)) {
           $samples[] = ['path' => $rel, 'content' => $content];
         }
         if ($scanned > 300) break 2;
@@ -236,6 +239,8 @@ class Web_Solution_Agent {
   }
 
   public static function on_role($user_id, $role, $old) {
+    $prev = is_array($old) ? array_filter($old) : array_filter([(string) $old]);
+    if (!$prev) return;
     $u = get_userdata($user_id);
     self::post(['kind' => 'user-event', 'userEvents' => [[
       'type' => 'role',

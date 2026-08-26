@@ -133,7 +133,7 @@ export function RenewalsView() {
             <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: 13, fontWeight: 600 }}>{r.provider}</div>
               <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 2 }}>
-                <span style={{ fontSize: 10, fontWeight: 800, color: r.source === "API" ? "var(--info)" : "var(--muted)", background: r.source === "API" ? "var(--info-soft)" : "var(--surface-2)", padding: "1px 7px", borderRadius: 6 }}>{r.source}</span>
+                <span style={{ fontSize: 10, fontWeight: 800, color: r.source === "Hostinger API" || r.source === "RDAP" || r.source === "API" ? "var(--info)" : "var(--muted)", background: r.source === "Hostinger API" || r.source === "RDAP" || r.source === "API" ? "var(--info-soft)" : "var(--surface-2)", padding: "1px 7px", borderRadius: 6 }}>{r.source}</span>
                 <span style={{ fontSize: 11, color: "var(--muted)" }}>{r.autoLabel}</span>
               </div>
             </div>

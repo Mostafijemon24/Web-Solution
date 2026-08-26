@@ -119,7 +119,12 @@ export async function POST(req: NextRequest) {
         }
         await prisma.websiteConnection.update({ where: { id: conn.id }, data: { usersBaselinedAt: new Date() } });
       } else if (baselined) {
-        /* heartbeat snapshot is informational after baseline; events come via userEvents */
+        for (const u of body.users) {
+          await prisma.monitoredUser.updateMany({
+            where: { websiteId: conn.websiteId, username: u.username },
+            data: { email: u.email, role: u.role },
+          });
+        }
       }
     }
 

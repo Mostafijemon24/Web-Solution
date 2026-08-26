@@ -6,7 +6,7 @@ import { z } from "zod";
 import { clearCreds, isPositiveStatus, publicStatusLabel, STATUS } from "@/lib/integrations/secrets";
 import { connectPagespeed } from "@/lib/integrations/pagespeed";
 import { connectOrgSmtp, sendTestEmail, verifySmtp, orgSmtp } from "@/lib/integrations/smtp";
-import { connectCloudflare, selectCloudflareZone, cloudflareVerify } from "@/lib/integrations/cloudflare";
+import { connectCloudflare, selectCloudflareZone } from "@/lib/integrations/cloudflare";
 import { connectHosting } from "@/lib/integrations/hosting";
 import { googleAuthUrl, googleLoginConfigured, selectGoogleResource } from "@/lib/integrations/google";
 import { env } from "@/lib/env";
@@ -171,22 +171,13 @@ export async function POST(req: NextRequest) {
       });
       return { ok: result.ok, message: result.detail };
     }
-    if (row.key === "cloudflare") {
-      if (body.action === "test") {
-        const { readCreds } = await import("@/lib/integrations/secrets");
-        const creds = await readCreds(org, "cloudflare");
-        const token = creds.apiToken || env().CLOUDFLARE_API_TOKEN;
-        if (!token) return { ok: false, message: "Cloudflare API token is required" };
-        const result = await cloudflareVerify(token);
-        await prisma.integration.update({
-          where: { id: row.id },
-          data: { status: result.ok ? STATUS.CONNECTED : STATUS.ERROR, lastTestAt: new Date(), lastError: result.ok ? null : result.detail },
-        });
-        return { ok: result.ok, message: result.detail };
+      if (row.key === "cloudflare") {
+        const result = await connectCloudflare(org, body.credentials?.apiToken);
+        if (body.action === "test") {
+          return { ok: result.ok, message: result.detail };
+        }
+        return { ok: result.ok, message: result.detail, zones: result.ok ? (result as { zones?: unknown }).zones : undefined };
       }
-      const result = await connectCloudflare(org, body.credentials?.apiToken);
-      return { ok: result.ok, message: result.detail, zones: result.ok ? (result as { zones?: unknown }).zones : undefined };
-    }
     if (row.key === "hosting") {
       const result = await connectHosting(org, { apiToken: body.credentials?.apiToken, provider: body.credentials?.provider || "hostinger" });
       return { ok: result.ok, message: result.detail };

@@ -17,10 +17,8 @@ export async function openOrUpdateIncident(opts: {
 }) {
   const existing = opts.problemId
     ? await prisma.incident.findFirst({
-        where: {
-          problemId: opts.problemId,
-          status: { in: [IncidentStatus.DETECTED, IncidentStatus.INVESTIGATING, IncidentStatus.ACKNOWLEDGED] },
-        },
+        where: { problemId: opts.problemId },
+        orderBy: { detectedAt: "desc" },
       })
     : await prisma.incident.findFirst({
         where: {
@@ -30,6 +28,8 @@ export async function openOrUpdateIncident(opts: {
         },
       });
   if (existing) {
+    const closed = existing.status === IncidentStatus.RESOLVED || existing.status === IncidentStatus.CLOSED;
+    const timeline = Array.isArray(existing.timeline) ? existing.timeline : [];
     await prisma.incident.update({
       where: { id: existing.id },
       data: {
@@ -37,9 +37,43 @@ export async function openOrUpdateIncident(opts: {
         severity: opts.severity,
         evidence: opts.evidence,
         lastAlertedAt: new Date(),
+        ...(closed
+          ? {
+              status: IncidentStatus.DETECTED,
+              recoveredAt: null,
+              resolvedAt: null,
+              closedAt: null,
+              timeline: [...timeline, { at: new Date().toISOString(), status: "Detected" }],
+            }
+          : {}),
       },
     });
-    return { incident: existing, created: false };
+    if (!closed) return { incident: existing, created: false };
+    const site = await prisma.website.findUnique({ where: { id: opts.websiteId } });
+    const color =
+      opts.severity === Severity.CRITICAL ? "#d92626" : opts.severity === Severity.IMPORTANT ? "#e0620a" : "#b4780f";
+    await notifyOrg({
+      organizationId: opts.organizationId,
+      title: opts.title,
+      site: site?.name,
+      category: opts.severity === Severity.CRITICAL ? "Critical" : "Warning",
+      severity: opts.severity,
+      href: `/problems/${opts.websiteId}`,
+      fingerprint: `${opts.websiteId}:${opts.problemId || opts.category}`,
+      email: {
+        subject: `${opts.severity === Severity.CRITICAL ? "🔴" : "⚠️"} ${opts.title} — ${site?.name}`,
+        intro:
+          opts.severity === Severity.CRITICAL
+            ? "We found a critical problem that needs your attention right away."
+            : "Just a heads up about one of your websites.",
+        label: "Problem",
+        problem: opts.title,
+        action: "Open Web Solution to see what happened and the recommended action.",
+        button: "View the problem",
+        color,
+      },
+    });
+    return { incident: existing, created: true };
   }
 
   const count = await prisma.incident.count({ where: { organizationId: opts.organizationId } });

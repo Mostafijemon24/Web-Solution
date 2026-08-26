@@ -5,6 +5,7 @@ import { NextRequest } from "next/server";
 import { z } from "zod";
 import { assertCan } from "@/lib/rbac";
 import { DataSource } from "@prisma/client";
+import { applyHostingService } from "@/lib/integrations/hosting";
 
 export async function GET() {
   return withTenant(async (tenant) => {
@@ -14,6 +15,18 @@ export async function GET() {
       orderBy: { expiresAt: "asc" },
     });
     return { data: rows.map(presentRenewal) };
+  });
+}
+
+export async function POST(req: NextRequest) {
+  return withTenant(async (tenant) => {
+    assertCan(tenant, "websites", "edit");
+    const body = z.object({ websiteId: z.string(), subscriptionId: z.string().min(1) }).parse(await req.json());
+    const site = await prisma.website.findFirst({ where: { id: body.websiteId, organizationId: tenant.organization.id } });
+    if (!site) throw new HttpError(404, "Website not found");
+    const result = await applyHostingService(tenant.organization.id, site.id, body.subscriptionId);
+    if (!result.ok) throw new HttpError(400, result.detail || "Could not map Hostinger subscription");
+    return { ok: true, source: "HOSTINGER_API", expiresAt: result.expiresAt };
   });
 }
 
@@ -31,8 +44,12 @@ export async function PATCH(req: NextRequest) {
       .parse(await req.json());
     const site = await prisma.website.findFirst({
       where: { id: body.websiteId, organizationId: tenant.organization.id },
+      include: { hosting: true },
     });
     if (!site) throw new HttpError(404, "Website not found");
+    if (site.hosting?.source === DataSource.HOSTINGER_API && (site.hosting.lastKnownExpiresAt || site.hosting.expiresAt)) {
+      throw new HttpError(409, "A verified Hostinger API expiration exists. Manual dates cannot replace it.");
+    }
     const expiresAt = new Date(body.expiresAt);
     if (Number.isNaN(expiresAt.getTime())) throw new HttpError(400, "Invalid expiration date");
     await prisma.hostingAccount.upsert({

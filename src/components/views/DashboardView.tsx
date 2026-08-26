@@ -13,6 +13,7 @@ type Dash = {
   portPrev: number;
   portBand: { label: string; k: string };
   sites: Site[];
+  expiryCards: ExpiryPair[];
   dashRenewals: Ren[];
   recent: { title: string; site: string; time: string; k: string; glyph: string }[];
   secStats: { label: string; value: number; tab: string; k: string }[];
@@ -39,6 +40,37 @@ type Site = {
   agentMonitoring?: { label: string; k: string };
 };
 
+type ExpiryPair = {
+  websiteId: string;
+  websiteName: string;
+  domain: {
+    title: string;
+    name: string;
+    expiresAt: string | null;
+    daysLabel: string;
+    registrar: string;
+    source: string;
+    lastChecked: string;
+    lastVerified: string;
+    lastError: string | null;
+    discrepancy: boolean;
+    renewalExpiresAt: string | null;
+    k: string;
+  };
+  hosting: {
+    title: string;
+    provider: string;
+    plan: string | null;
+    expiresAt: string | null;
+    daysLabel: string;
+    source: string;
+    lastChecked: string;
+    lastVerified: string;
+    lastError: string | null;
+    k: string;
+  };
+};
+
 type Ren = {
   websiteId: string;
   site: string;
@@ -46,6 +78,8 @@ type Ren = {
   daysLabel: string;
   provider: string;
   source: string;
+  sourceKey?: string;
+  verified?: boolean;
   k: string;
   glyph: string;
 };
@@ -151,6 +185,51 @@ export function DashboardView() {
         ))}
       </div>
 
+      {data.expiryCards?.length > 0 && (
+        <div>
+          <h3 style={{ margin: "0 0 12px", fontSize: 18, fontWeight: 800 }}>Domain and hosting expiration</h3>
+          <p style={{ margin: "0 0 14px", fontSize: 14, color: "var(--muted)" }}>Domain registration and hosting service are tracked separately. Dates come from stored Hostinger API or RDAP results — this page does not call Hostinger.</p>
+          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            {data.expiryCards.map((pair) => (
+              <div key={pair.websiteId}>
+                <div style={{ fontSize: 13, fontWeight: 800, color: "var(--muted)", marginBottom: 8 }}>{pair.websiteName}</div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(260px,1fr))", gap: 12 }}>
+                  <ExpiryCard
+                    k={pair.domain.k}
+                    eyebrow="DOMAIN"
+                    title={pair.domain.name}
+                    expiresAt={pair.domain.expiresAt}
+                    daysLabel={pair.domain.daysLabel}
+                    lines={[
+                      `Registrar: ${pair.domain.registrar}`,
+                      `Source: ${pair.domain.source}`,
+                      `Last checked: ${pair.domain.lastChecked}`,
+                      pair.domain.lastError && pair.domain.lastError !== pair.domain.expiresAt ? `Last verified: ${pair.domain.lastVerified}` : `Last verified: ${pair.domain.lastVerified}`,
+                    ]}
+                    warning={pair.domain.discrepancy ? `Portfolio and renewal dates differ (${pair.domain.expiresAt} vs ${pair.domain.renewalExpiresAt}).` : pair.domain.lastError}
+                    onClick={() => router.push(`/websites/${pair.websiteId}`)}
+                  />
+                  <ExpiryCard
+                    k={pair.hosting.k}
+                    eyebrow="HOSTING"
+                    title={`${pair.hosting.provider}${pair.hosting.plan ? ` · ${pair.hosting.plan}` : ""}`}
+                    expiresAt={pair.hosting.expiresAt}
+                    daysLabel={pair.hosting.daysLabel}
+                    lines={[
+                      `Source: ${pair.hosting.source}`,
+                      `Last checked: ${pair.hosting.lastChecked}`,
+                      `Last verified: ${pair.hosting.lastVerified}`,
+                    ]}
+                    warning={pair.hosting.lastError}
+                    onClick={() => router.push(`/websites/${pair.websiteId}`)}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       <div style={{ display: "flex", flexWrap: "wrap", gap: 18 }}>
         <div data-tour="dash-renewals" style={{ flex: "1.3 1 380px", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 22, minWidth: 0 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14 }}>
@@ -167,7 +246,7 @@ export function DashboardView() {
                   <div style={{ fontWeight: 800, fontSize: 14, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.site}</div>
                   <div style={{ fontSize: 12, color: "var(--muted)" }}>{r.type} · {r.provider}</div>
                 </div>
-                <span style={{ fontSize: 11, fontWeight: 700, color: r.source === "API" ? "var(--info)" : "var(--muted)", background: r.source === "API" ? "var(--info-soft)" : "var(--surface-2)", padding: "2px 8px", borderRadius: 6 }}>{r.source}</span>
+                <span style={{ fontSize: 11, fontWeight: 700, color: r.verified || r.sourceKey === "HOSTINGER_API" || r.source === "Hostinger API" ? "var(--info)" : "var(--muted)", background: r.verified || r.source === "Hostinger API" ? "var(--info-soft)" : "var(--surface-2)", padding: "2px 8px", borderRadius: 6 }}>{r.source}</span>
                 <span style={{ fontSize: 13, fontWeight: 800, color: kColor(r.k), whiteSpace: "nowrap" }}>{r.daysLabel}</span>
               </button>
             ))}
@@ -301,5 +380,44 @@ export function DashboardView() {
         </div>
       </div>
     </div>
+  );
+}
+
+function ExpiryCard(props: {
+  k: string;
+  eyebrow: string;
+  title: string;
+  expiresAt: string | null;
+  daysLabel: string;
+  lines: string[];
+  warning?: string | null;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      onClick={props.onClick}
+      style={{
+        textAlign: "left",
+        background: "var(--surface)",
+        border: "1px solid var(--border)",
+        borderTop: `4px solid ${kColor(props.k)}`,
+        borderRadius: 14,
+        boxShadow: "var(--shadow)",
+        padding: 16,
+        cursor: "pointer",
+        color: "var(--text)",
+      }}
+    >
+      <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: ".06em", color: "var(--muted)" }}>{props.eyebrow}</div>
+      <div style={{ fontWeight: 800, fontSize: 16, marginTop: 4 }}>{props.title}</div>
+      <div style={{ marginTop: 10, fontSize: 14 }}>
+        Expires: <span style={{ fontWeight: 800 }}>{props.expiresAt || "Unknown"}</span>
+      </div>
+      <div style={{ marginTop: 4, fontWeight: 800, color: kColor(props.k) }}>{props.daysLabel}</div>
+      {props.lines.map((line) => (
+        <div key={line} style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>{line}</div>
+      ))}
+      {props.warning && <div style={{ marginTop: 8, fontSize: 12, fontWeight: 700, color: "var(--warn)" }}>{props.warning}</div>}
+    </button>
   );
 }

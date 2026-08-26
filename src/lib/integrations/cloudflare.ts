@@ -25,19 +25,35 @@ export async function listZones(token: string) {
   return data.result || [];
 }
 
+async function optionalCf(url: string, headers: Record<string, string>) {
+  try {
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return null;
+    return (await res.json()) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchZone(token: string, zoneId: string) {
   const headers = { Authorization: `Bearer ${token}` };
   const zoneRes = await fetch(`${CF}/zones/${zoneId}`, { headers });
   const sslRes = await fetch(`${CF}/zones/${zoneId}/settings/ssl`, { headers });
   const dnsRes = await fetch(`${CF}/zones/${zoneId}/dns_records?per_page=50`, { headers });
-  const zone = (await zoneRes.json()) as { result?: { name: string; status: string } };
+  const zone = (await zoneRes.json()) as { success?: boolean; result?: { name: string; status: string } };
+  if (!zoneRes.ok || zone.success === false) throw new Error("Cloudflare zone lookup failed");
   const ssl = (await sslRes.json()) as { result?: { value?: string } };
   const dns = (await dnsRes.json()) as { result?: unknown };
+  const security = await optionalCf(`${CF}/zones/${zoneId}/security/events?per_page=20`, headers);
+  const firewall = security ? null : await optionalCf(`${CF}/zones/${zoneId}/firewall/events?per_page=20`, headers);
+  const traffic = await optionalCf(`${CF}/zones/${zoneId}/analytics/dashboard?since=-1440`, headers);
   return {
     name: zone.result?.name || "",
     status: zone.result?.status || "",
     sslMode: ssl.result?.value || null,
     dns: dns.result || [],
+    security: security || firewall,
+    traffic,
   };
 }
 
@@ -84,7 +100,7 @@ export async function selectCloudflareZone(organizationId: string, zoneId: strin
       zoneName: zone.name,
       status: zone.status,
       sslMode: zone.sslMode,
-      payload: { dns: zone.dns } as object,
+      payload: { dns: zone.dns, security: zone.security, traffic: zone.traffic } as object,
     },
   });
   await prisma.integration.update({

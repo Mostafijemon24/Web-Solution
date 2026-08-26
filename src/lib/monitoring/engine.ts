@@ -15,7 +15,10 @@ import {
 } from "./classify";
 import { dnsChanged, resolveDns, smtpConnect } from "./dns-smtp";
 import { probeUrl } from "./probe";
-import { runJob } from "./jobs";
+import { claimQueuedSlowJobs, enqueueJob, finishJob, runJob, type SlowJobKind } from "./jobs";
+import { lookupRdap, isRdapEligibleHost } from "./rdap";
+import { recordProviderCheck } from "./observe";
+import { PROVIDER_TIMEOUT_MS, isTimeoutError, withDeadline } from "./timeouts";
 
 async function orgConfig(organizationId: string) {
   return (
@@ -49,7 +52,11 @@ const ENGINE_FINGERPRINTS = new Set([
 ]);
 
 function isManagedFingerprint(fp: string) {
-  return ENGINE_FINGERPRINTS.has(fp) || fp.startsWith("hosting-expiring");
+  return ENGINE_FINGERPRINTS.has(fp) || fp.startsWith("hosting-expiring") || fp.startsWith("domain-expiring");
+}
+
+function fingerprintCoveredBy(auth: Set<string>, fingerprint: string) {
+  return [...auth].some((a) => fingerprint === a || fingerprint.startsWith(`${a}-`));
 }
 
 export async function persistProblemsAndIncidents(
@@ -73,7 +80,7 @@ export async function persistProblemsAndIncidents(
     const auth = opts?.authoritative ? new Set(opts.authoritative) : null;
     for (const p of open) {
       if (!isManagedFingerprint(p.fingerprint)) continue;
-      if (auth && !auth.has(p.fingerprint)) continue;
+      if (auth && !fingerprintCoveredBy(auth, p.fingerprint)) continue;
       if (!found.has(p.fingerprint)) {
         await prisma.problem.update({ where: { id: p.id }, data: { open: false, resolvedAt: new Date() } });
         await recoverIncident({
@@ -199,9 +206,20 @@ export async function checkHttpAndRedirect(websiteId: string, url: string) {
 
 export async function checkSsl(websiteId: string, url: string) {
   const host = hostnameOf(url);
+  const protocol = (() => {
+    try {
+      return new URL(url.startsWith("http") ? url : `https://${url}`).protocol;
+    } catch {
+      return "https:";
+    }
+  })();
+  if (protocol === "http:") {
+    return { ok: true, skipped: true as const, days: null, expiresAt: null, mismatch: false, band: classifySsl({ daysRemaining: null }) };
+  }
   try {
     const tls = await import("tls");
-    const inspected = await new Promise<{
+    let socket: import("tls").TLSSocket | undefined;
+    const inspected = await withDeadline("ssl", PROVIDER_TIMEOUT_MS.ssl, () => new Promise<{
       expiresAt: Date | null;
       validFrom: Date | null;
       issuer: string | null;
@@ -209,10 +227,10 @@ export async function checkSsl(websiteId: string, url: string) {
       mismatch: boolean;
       tlsVersion: string | null;
     }>((resolve, reject) => {
-      const socket = tls.connect({ host, port: 443, servername: host, timeout: env().MONITOR_REQUEST_TIMEOUT_MS }, () => {
-        const cert = socket.getPeerCertificate();
-        const tlsVersion = socket.getProtocol();
-        socket.end();
+      socket = tls.connect({ host, port: 443, servername: host }, () => {
+        const cert = socket!.getPeerCertificate();
+        const tlsVersion = socket!.getProtocol();
+        socket!.end();
         if (!cert || !cert.valid_to) {
           resolve({ expiresAt: null, validFrom: null, issuer: null, subject: null, mismatch: true, tlsVersion });
           return;
@@ -230,11 +248,7 @@ export async function checkSsl(websiteId: string, url: string) {
         });
       });
       socket.on("error", reject);
-      socket.on("timeout", () => {
-        socket.destroy();
-        reject(new Error("TLS timeout"));
-      });
-    });
+    }), () => socket?.destroy());
     const days = daysUntil(inspected.expiresAt);
     const valid = Boolean(inspected.expiresAt) && (days ?? -1) >= 0 && !inspected.mismatch;
     await prisma.certificateRecord.upsert({
@@ -279,19 +293,34 @@ export async function checkSsl(websiteId: string, url: string) {
     }
     return { ok: valid, days, expiresAt: inspected.expiresAt, mismatch: inspected.mismatch, band };
   } catch (err) {
+    const timedOut = isTimeoutError(err);
     await prisma.monitoringCheck.create({
-      data: { websiteId, kind: CheckKind.SSL, ok: false, message: err instanceof Error ? err.message : "SSL check failed" },
+      data: {
+        websiteId,
+        kind: CheckKind.SSL,
+        ok: false,
+        message: timedOut ? "TIMEOUT" : err instanceof Error ? err.message : "SSL check failed",
+        evidence: { provider: "ssl", status: timedOut ? "TIMEOUT" : "FAIL", timeout: timedOut },
+      },
     });
-    await prisma.certificateRecord.upsert({
-      where: { websiteId },
-      create: { websiteId, valid: false, tlsIssue: err instanceof Error ? err.message : "TLS failure", lastCheckedAt: new Date() },
-      update: { valid: false, tlsIssue: err instanceof Error ? err.message : "TLS failure", lastCheckedAt: new Date() },
-    });
-    return { ok: false, days: null, expiresAt: null, mismatch: false, band: classifySsl({ daysRemaining: null, valid: false }) };
+    if (!timedOut) {
+      await prisma.certificateRecord.upsert({
+        where: { websiteId },
+        create: { websiteId, valid: false, tlsIssue: err instanceof Error ? err.message : "TLS failure", lastCheckedAt: new Date() },
+        update: { valid: false, tlsIssue: err instanceof Error ? err.message : "TLS failure", lastCheckedAt: new Date() },
+      });
+    } else {
+      await prisma.certificateRecord.updateMany({
+        where: { websiteId },
+        data: { tlsIssue: "TIMEOUT", lastCheckedAt: new Date() },
+      });
+    }
+    return { ok: false, skipped: false as const, days: null, expiresAt: null, mismatch: false, band: classifySsl({ daysRemaining: null, valid: timedOut ? undefined : false }), timedOut };
   }
 }
 
 export async function checkDns(websiteId: string, url: string) {
+  const startedAt = new Date();
   try {
     const bundle = await resolveDns(url);
     const prev = await prisma.dnsSnapshot.findFirst({ where: { websiteId }, orderBy: { createdAt: "desc" } });
@@ -323,107 +352,165 @@ export async function checkDns(websiteId: string, url: string) {
         lastCheckedAt: new Date(),
       },
     });
-    await prisma.monitoringCheck.create({
-      data: {
-        websiteId,
-        kind: CheckKind.DNS,
-        ok: bundle.A.length > 0 || bundle.AAAA.length > 0 || bundle.CNAME.length > 0,
-        message: bundle.A.length ? bundle.A.join(", ") : "No A records",
-        evidence: { previous: prev?.records ?? null, current: bundle, changed },
-      },
+    const ok = bundle.A.length > 0 || bundle.AAAA.length > 0 || bundle.CNAME.length > 0;
+    await recordProviderCheck({
+      websiteId,
+      kind: CheckKind.DNS,
+      provider: "dns",
+      startedAt,
+      status: ok ? "PASS" : "FAIL",
+      message: bundle.A.length ? bundle.A.join(", ") : "No A records",
+      evidence: { previous: prev?.records ?? null, current: bundle, changed },
     });
-    return { ok: bundle.A.length > 0 || bundle.AAAA.length > 0, bundle, changed, previous: prev?.records ?? null };
+    return { ok: bundle.A.length > 0 || bundle.AAAA.length > 0, bundle, changed, previous: prev?.records ?? null, timedOut: false };
   } catch (err) {
-    await prisma.monitoringCheck.create({
-      data: { websiteId, kind: CheckKind.DNS, ok: false, message: err instanceof Error ? err.message : "DNS failed" },
+    const timedOut = isTimeoutError(err);
+    await recordProviderCheck({
+      websiteId,
+      kind: CheckKind.DNS,
+      provider: "dns",
+      startedAt,
+      status: timedOut ? "TIMEOUT" : "FAIL",
+      message: timedOut ? "TIMEOUT" : err instanceof Error ? err.message : "DNS failed",
     });
-    return { ok: false, bundle: null, changed: false, previous: null };
+    return { ok: false, bundle: null, changed: false, previous: null, timedOut };
   }
 }
 
 export async function checkDomain(websiteId: string, url: string) {
-  const host = hostnameOf(url);
-  try {
-    const res = await fetch(`https://rdap.org/domain/${host}`, {
-      headers: { Accept: "application/rdap+json" },
-      signal: AbortSignal.timeout(env().MONITOR_REQUEST_TIMEOUT_MS),
+  const requestedHostname = hostnameOf(url);
+  const startedAt = new Date();
+  const previous = await prisma.domainRecord.findUnique({ where: { websiteId } });
+  if (previous?.source === DataSource.HOSTINGER_API) {
+    await recordProviderCheck({
+      websiteId,
+      kind: CheckKind.DOMAIN,
+      provider: "hostinger",
+      startedAt,
+      status: "PASS",
+      message: previous.expiresAt ? `Expires ${previous.expiresAt.toISOString().slice(0, 10)}` : "Hostinger API is source of truth",
+      evidence: { source: "HOSTINGER_API", skippedRdap: true, registrableDomain: previous.registrableDomain },
     });
-    if (!res.ok) throw new Error(`RDAP ${res.status}`);
-    const data = (await res.json()) as {
-      events?: { eventAction: string; eventDate: string }[];
-      nameservers?: { ldhName: string }[];
-      entities?: { vcardArray?: unknown[] }[];
-      status?: string[];
+    return {
+      ok: Boolean(previous.expiresAt),
+      expiresAt: previous.expiresAt,
+      registrar: previous.registrar,
+      rdapOk: false,
+      source: DataSource.HOSTINGER_API,
+      status: "PASS",
+      error: previous.lastError,
+      requestedHostname: previous.requestedHostname || requestedHostname,
+      registrableDomain: previous.registrableDomain,
     };
-    const exp = data.events?.find((e) => e.eventAction === "expiration")?.eventDate;
-    const expiresAt = exp ? new Date(exp) : null;
-    const registrar =
-      (data.entities?.[0] as { vcardArray?: [string, [string, unknown, unknown, string][]] } | undefined)?.vcardArray?.[1]?.find(
-        (v) => v[0] === "fn",
-      )?.[3] || null;
-    await prisma.domainRecord.upsert({
-      where: { websiteId },
-      create: {
-        websiteId,
-        domain: host,
-        registrar,
-        expiresAt: expiresAt ?? undefined,
-        status: data.status?.[0],
-        nameservers: data.nameservers?.map((n) => n.ldhName) ?? [],
-        source: DataSource.API,
-        lastError: expiresAt ? null : "RDAP returned no expiration date",
-        lastCheckedAt: new Date(),
-      },
-      update: {
-        registrar,
-        expiresAt: expiresAt ?? undefined,
-        status: data.status?.[0],
-        nameservers: data.nameservers?.map((n) => n.ldhName) ?? [],
-        lastError: expiresAt ? null : "RDAP returned no expiration date",
-        lastCheckedAt: new Date(),
-      },
-    });
-    if (expiresAt) {
-      const existing = await prisma.renewalItem.findFirst({ where: { websiteId, type: "DOMAIN" } });
-      if (existing) await prisma.renewalItem.update({ where: { id: existing.id }, data: { expiresAt, provider: registrar ?? undefined } });
-      else await prisma.renewalItem.create({ data: { websiteId, type: "DOMAIN", expiresAt, source: DataSource.API, provider: registrar ?? "Registrar" } });
-    }
-    await prisma.monitoringCheck.create({
-      data: {
-        websiteId,
-        kind: CheckKind.DOMAIN,
-        ok: Boolean(expiresAt),
-        message: expiresAt ? `Expires ${expiresAt.toISOString().slice(0, 10)}` : "Expiration could not be automatically verified.",
-      },
-    });
-    return { ok: true, expiresAt, registrar, rdapOk: true };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : "RDAP failed";
-    await prisma.domainRecord.upsert({
-      where: { websiteId },
-      create: { websiteId, domain: host, source: DataSource.API, lastError: msg, lastCheckedAt: new Date() },
-      update: { lastError: msg, lastCheckedAt: new Date() },
-    });
-    await prisma.monitoringCheck.create({
-      data: { websiteId, kind: CheckKind.DOMAIN, ok: false, message: "Expiration could not be automatically verified." },
-    });
-    return { ok: false, expiresAt: null, registrar: null, rdapOk: false, error: msg };
   }
+  const lookup = await lookupRdap(requestedHostname);
+  const registrableDomain = lookup.registrableDomain;
+  const storedDomain = registrableDomain || requestedHostname;
+  const sameDomain = !previous?.registrableDomain || previous.registrableDomain === registrableDomain;
+  const expiresAt = lookup.expiresAt || (sameDomain ? previous?.expiresAt : null) || null;
+  const registrar = lookup.registrar || (sameDomain ? previous?.registrar : null) || null;
+  const source = lookup.expiresAt ? DataSource.RDAP : DataSource.UNKNOWN;
+  const lastError =
+    lookup.status === "TIMEOUT"
+      ? "RDAP timeout / unavailable"
+      : lookup.status === "NOT_APPLICABLE"
+        ? lookup.error || "RDAP is not applicable for this host"
+        : lookup.expiresAt
+          ? null
+          : lookup.error || "Expiration could not be automatically verified.";
+  await prisma.domainRecord.upsert({
+    where: { websiteId },
+    create: {
+      websiteId,
+      domain: storedDomain,
+      requestedHostname,
+      registrableDomain,
+      registrar,
+      expiresAt: lookup.expiresAt ?? undefined,
+      lastKnownExpiresAt: lookup.expiresAt ?? undefined,
+      status: lookup.status === "TIMEOUT" || lookup.status === "UNKNOWN" ? "UNKNOWN" : lookup.domainStatus,
+      nameservers: lookup.nameservers,
+      source,
+      lastError,
+      lastCheckedAt: new Date(),
+      lastVerifiedAt: lookup.expiresAt ? new Date() : undefined,
+    },
+    update: {
+      domain: storedDomain,
+      requestedHostname,
+      registrableDomain,
+      source,
+      ...(lookup.registrar ? { registrar: lookup.registrar } : sameDomain ? {} : { registrar: null }),
+      ...(lookup.expiresAt
+        ? { expiresAt: lookup.expiresAt, lastKnownExpiresAt: lookup.expiresAt, lastVerifiedAt: new Date() }
+        : sameDomain
+          ? {}
+          : { expiresAt: previous?.lastKnownExpiresAt || previous?.expiresAt || null }),
+      ...(lookup.nameservers.length ? { nameservers: lookup.nameservers } : {}),
+      status: lookup.status === "TIMEOUT" || lookup.status === "UNKNOWN" ? "UNKNOWN" : lookup.domainStatus,
+      lastError,
+      lastCheckedAt: new Date(),
+    },
+  });
+  if (lookup.expiresAt) {
+    const existing = await prisma.renewalItem.findFirst({ where: { websiteId, type: "DOMAIN" } });
+    if (existing) await prisma.renewalItem.update({ where: { id: existing.id }, data: { expiresAt: lookup.expiresAt, provider: lookup.registrar ?? undefined, source: DataSource.RDAP } });
+    else await prisma.renewalItem.create({ data: { websiteId, type: "DOMAIN", expiresAt: lookup.expiresAt, source: DataSource.RDAP, provider: lookup.registrar ?? "Registrar" } });
+  }
+  await recordProviderCheck({
+    websiteId,
+    kind: CheckKind.DOMAIN,
+    provider: "rdap",
+    startedAt,
+    status: lookup.status,
+    retryCount: lookup.retryCount,
+    message:
+      lookup.status === "TIMEOUT"
+        ? "RDAP timeout / unavailable"
+        : lookup.expiresAt
+          ? `Expires ${lookup.expiresAt.toISOString().slice(0, 10)}`
+          : "Expiration could not be automatically verified.",
+    evidence: {
+      source: "RDAP",
+      endpoint: lookup.endpoint,
+      error: lookup.error,
+      requestedHostname,
+      registrableDomain,
+    },
+  });
+  return {
+    ok: lookup.status === "PASS",
+    expiresAt,
+    registrar,
+    rdapOk: lookup.status === "PASS",
+    source,
+    status: lookup.status,
+    error: lastError,
+    requestedHostname,
+    registrableDomain,
+  };
 }
 
 export async function checkSmtpHealth(websiteId: string, url: string) {
   const host = hostnameOf(url);
+  const startedAt = new Date();
   const dns = await import("dns").then((m) => m.promises);
-  const mx = await dns.resolveMx(host).catch(() => [] as { exchange: string; priority: number }[]);
+  const mx = isRdapEligibleHost(host)
+    ? await withDeadline("dns", PROVIDER_TIMEOUT_MS.dns, () => dns.resolveMx(host)).catch(() => [] as { exchange: string; priority: number }[])
+    : [];
   const mxHost = mx.sort((a, b) => a.priority - b.priority)[0]?.exchange;
   let smtpConnectOk: boolean | null = null;
   let tlsOk: boolean | null = null;
   let lastError: string | null = null;
+  let timedOut = false;
   if (mxHost) {
-    const result = await smtpConnect(mxHost);
-    smtpConnectOk = result.ok;
-    tlsOk = result.tlsOk;
-    lastError = result.error || null;
+    const result = await smtpConnect(mxHost, PROVIDER_TIMEOUT_MS.smtp);
+    timedOut = Boolean(result.timedOut);
+    smtpConnectOk = timedOut ? null : result.ok;
+    tlsOk = timedOut ? null : result.tlsOk;
+    lastError = result.timedOut ? "TIMEOUT" : result.error || null;
+  } else if (!isRdapEligibleHost(host)) {
+    lastError = "SMTP connect is not applicable for this host";
   }
   const row = await prisma.smtpCheck.upsert({
     where: { websiteId },
@@ -435,7 +522,7 @@ export async function checkSmtpHealth(websiteId: string, url: string) {
       tlsOk,
       connected: smtpConnectOk === true,
       lastError,
-      lastConnectAt: smtpConnectOk != null ? new Date() : undefined,
+      lastConnectAt: mxHost ? new Date() : undefined,
       lastCheckedAt: new Date(),
     },
     update: {
@@ -445,19 +532,28 @@ export async function checkSmtpHealth(websiteId: string, url: string) {
       tlsOk,
       connected: smtpConnectOk === true,
       lastError,
-      lastConnectAt: smtpConnectOk != null ? new Date() : undefined,
+      lastConnectAt: mxHost ? new Date() : undefined,
       lastCheckedAt: new Date(),
     },
   });
-  await prisma.monitoringCheck.create({
-    data: {
-      websiteId,
-      kind: CheckKind.SMTP,
-      ok: smtpConnectOk === true,
-      message: smtpConnectOk === true ? "SMTP banner received" : mxHost ? lastError || "SMTP connect failed" : "No MX records",
-    },
+  const smtpStatus = timedOut ? "TIMEOUT" : smtpConnectOk === true ? "PASS" : smtpConnectOk === false ? "FAIL" : mxHost ? "UNKNOWN" : "NOT_APPLICABLE";
+  await recordProviderCheck({
+    websiteId,
+    kind: CheckKind.SMTP,
+    provider: "smtp",
+    startedAt,
+    status: smtpStatus,
+    message:
+      smtpStatus === "TIMEOUT"
+        ? "TIMEOUT"
+        : smtpConnectOk === true
+          ? "SMTP banner received"
+          : mxHost
+            ? lastError || "SMTP connect failed"
+            : "No MX records",
+    evidence: { mxHost, mxCount: mx.length },
   });
-  return { mxHealthy: mx.length > 0, smtpConnectOk, tlsOk, credentialsConfigured: row.credentialsConfigured };
+  return { mxHealthy: mx.length > 0, smtpConnectOk, tlsOk, credentialsConfigured: row.credentialsConfigured, timedOut, status: smtpStatus };
 }
 
 export async function checkRobots(websiteId: string, url: string) {
@@ -478,7 +574,7 @@ export async function checkRobots(websiteId: string, url: string) {
 }
 
 export async function checkPageSpeed(websiteId: string, url: string, organizationId: string) {
-  const { resolvePagespeedKey, pagespeedReady, runPageSpeed } = await import("../integrations/pagespeed");
+  const { resolvePagespeedKey, pagespeedReady, runPageSpeed, recordPagespeedSuccess } = await import("../integrations/pagespeed");
   const ready = await pagespeedReady(organizationId);
   if (!ready) {
     await prisma.performanceCheck.upsert({
@@ -495,69 +591,88 @@ export async function checkPageSpeed(websiteId: string, url: string, organizatio
   }
   const key = await resolvePagespeedKey(organizationId);
   try {
-    const psi = await runPageSpeed(url, key, "mobile");
+    const mobile = await runPageSpeed(url, key, "mobile", PROVIDER_TIMEOUT_MS.pagespeed);
+    let desktop: typeof mobile | null = null;
+    try {
+      desktop = await runPageSpeed(url, key, "desktop", PROVIDER_TIMEOUT_MS.pagespeed);
+    } catch {
+      desktop = null;
+    }
     await prisma.performanceCheck.upsert({
       where: { websiteId },
       create: {
         websiteId,
-        ttfbMs: psi.ttfbMs ?? undefined,
-        lcpMs: psi.lcpMs ?? undefined,
-        inpMs: psi.inpMs ?? undefined,
-        cls: psi.cls ?? undefined,
-        fcpMs: psi.fcpMs ?? undefined,
-        psiPerformance: psi.performance ?? undefined,
-        psiAccessibility: psi.accessibility ?? undefined,
-        psiBestPractices: psi.bestPractices ?? undefined,
-        psiSeo: psi.seo ?? undefined,
+        ttfbMs: mobile.ttfbMs ?? undefined,
+        lcpMs: mobile.lcpMs ?? undefined,
+        inpMs: mobile.inpMs ?? undefined,
+        cls: mobile.cls ?? undefined,
+        fcpMs: mobile.fcpMs ?? undefined,
+        psiPerformance: mobile.performance ?? undefined,
+        psiAccessibility: mobile.accessibility ?? undefined,
+        psiBestPractices: mobile.bestPractices ?? undefined,
+        psiSeo: mobile.seo ?? undefined,
         source: "pagespeed",
         psiCapturedAt: new Date(),
         lastCheckedAt: new Date(),
         lastError: null,
       },
       update: {
-        ttfbMs: psi.ttfbMs ?? undefined,
-        lcpMs: psi.lcpMs ?? undefined,
-        inpMs: psi.inpMs ?? undefined,
-        cls: psi.cls ?? undefined,
-        fcpMs: psi.fcpMs ?? undefined,
-        psiPerformance: psi.performance ?? undefined,
-        psiAccessibility: psi.accessibility ?? undefined,
-        psiBestPractices: psi.bestPractices ?? undefined,
-        psiSeo: psi.seo ?? undefined,
+        ttfbMs: mobile.ttfbMs ?? undefined,
+        lcpMs: mobile.lcpMs ?? undefined,
+        inpMs: mobile.inpMs ?? undefined,
+        cls: mobile.cls ?? undefined,
+        fcpMs: mobile.fcpMs ?? undefined,
+        psiPerformance: mobile.performance ?? undefined,
+        psiAccessibility: mobile.accessibility ?? undefined,
+        psiBestPractices: mobile.bestPractices ?? undefined,
+        psiSeo: mobile.seo ?? undefined,
         source: "pagespeed",
         psiCapturedAt: new Date(),
         lastCheckedAt: new Date(),
         lastError: null,
       },
     });
-    await prisma.performanceHistory.create({
-      data: {
-        websiteId,
-        strategy: "mobile",
-        url,
-        performance: psi.performance,
-        accessibility: psi.accessibility,
-        bestPractices: psi.bestPractices,
-        seo: psi.seo,
-        lcpMs: psi.lcpMs,
-        inpMs: psi.inpMs,
-        cls: psi.cls,
-        fcpMs: psi.fcpMs,
-        ttfbMs: psi.ttfbMs,
-      },
-    });
+    for (const psi of [mobile, desktop]) {
+      if (!psi) continue;
+      await prisma.performanceHistory.create({
+        data: {
+          websiteId,
+          strategy: psi.strategy,
+          url,
+          performance: psi.performance,
+          accessibility: psi.accessibility,
+          bestPractices: psi.bestPractices,
+          seo: psi.seo,
+          lcpMs: psi.lcpMs,
+          inpMs: psi.inpMs,
+          cls: psi.cls,
+          fcpMs: psi.fcpMs,
+          ttfbMs: psi.ttfbMs,
+        },
+      });
+    }
     await prisma.monitoringCheck.create({
-      data: { websiteId, kind: CheckKind.PERFORMANCE, ok: (psi.performance ?? 0) >= 50, message: `PSI ${psi.performance ?? "—"}` },
+      data: { websiteId, kind: CheckKind.PERFORMANCE, ok: (mobile.performance ?? 0) >= 50, message: `PSI ${mobile.performance ?? "—"}` },
     });
-    return { configured: true, psi };
+    await recordPagespeedSuccess(organizationId);
+    return { configured: true, psi: mobile, desktop };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "PageSpeed failed";
+    const timedOut = isTimeoutError(err);
+    const msg = timedOut ? "TIMEOUT" : err instanceof Error ? err.message : "PageSpeed failed";
     await prisma.performanceCheck.upsert({
       where: { websiteId },
       create: { websiteId, source: "pagespeed", lastError: msg, lastCheckedAt: new Date() },
       update: { lastError: msg, lastCheckedAt: new Date() },
     });
-    return { configured: true, error: msg };
+    await recordProviderCheck({
+      websiteId,
+      kind: CheckKind.PERFORMANCE,
+      provider: "pagespeed",
+      startedAt: new Date(Date.now() - (timedOut ? PROVIDER_TIMEOUT_MS.pagespeed : 0)),
+      status: timedOut ? "TIMEOUT" : "FAIL",
+      message: msg,
+    });
+    return { configured: true, error: msg, timedOut };
   }
 }
 
@@ -640,6 +755,63 @@ export async function recomputeWebsiteHealth(websiteId: string) {
   return { score, status, parts };
 }
 
+function domainFindings(
+  websiteId: string,
+  domain: Awaited<ReturnType<typeof checkDomain>>,
+  _cfg: { domainWarnDays: number; domainCritDays: number },
+) {
+  if (domain.source === DataSource.HOSTINGER_API) return [];
+  const stored = domain.expiresAt;
+  const days = daysUntil(stored);
+  const classified = classifyDomainExpiry({
+    daysRemaining: days,
+    rdapOk: domain.rdapOk,
+  });
+  const slot = hostingAlertSlot(days);
+  if (!slot || !classified.severity) return [];
+  const domainName = domain.registrableDomain || domain.requestedHostname;
+  return [
+    {
+      category: "Domain",
+      fingerprint: `domain-expiring-${websiteId}-${domainName}-${slot}`,
+      title:
+        classified.band === "expired"
+          ? "Your website domain has expired."
+          : slot === "1"
+            ? "Your website domain expires in 1 day."
+            : `Your website domain expires in ${days} days.`,
+      meaning: "If the domain expires, your website and email could stop working entirely.",
+      action: stored ? `Renew your domain — ${days} days left.` : "Verify the expiry date with your registrar. Automatic lookup could not confirm it.",
+      who: "Domain registrar / developer",
+      severity: classified.severity,
+      evidence: {
+        registrar: domain.registrar,
+        source: domain.rdapOk ? "RDAP" : "UNKNOWN",
+        status: domain.status,
+        requestedHostname: domain.requestedHostname,
+        registrableDomain: domain.registrableDomain,
+        slot,
+      } as Prisma.InputJsonValue,
+    },
+  ];
+}
+
+function smtpFindings(smtp: Awaited<ReturnType<typeof checkSmtpHealth>>) {
+  if (smtp.smtpConnectOk !== false) return [];
+  return [
+    {
+      category: "SMTP",
+      fingerprint: "smtp-down",
+      title: "This domain's mail server is not accepting connections.",
+      meaning: "Email for the domain may not be delivered.",
+      action: "Check MX records and the mail host. MX existing is not the same as SMTP working.",
+      who: "Email / hosting provider",
+      severity: Severity.IMPORTANT,
+      evidence: { mxHealthy: smtp.mxHealthy, smtpConnectOk: smtp.smtpConnectOk, status: smtp.status } as Prisma.InputJsonValue,
+    },
+  ];
+}
+
 export async function runWebsiteMonitor(websiteId: string, opts?: { includeSlow?: boolean }) {
   const site = await prisma.website.findUnique({ where: { id: websiteId } });
   if (!site || site.monitoringPaused) return;
@@ -702,7 +874,7 @@ export async function runWebsiteMonitor(websiteId: string, opts?: { includeSlow?
       evidence: { originalUrl: http.probe.originalUrl, finalUrl: http.probe.finalUrl, hops: http.probe.hops },
     });
   }
-  if (ssl.mismatch || ssl.band.band === "invalid") {
+  if (!ssl.skipped && !("timedOut" in ssl && ssl.timedOut) && (ssl.mismatch || ssl.band.band === "invalid")) {
     findings.push({
       category: "SSL",
       fingerprint: "ssl-invalid",
@@ -737,7 +909,7 @@ export async function runWebsiteMonitor(websiteId: string, opts?: { includeSlow?
       evidence: { previous: dns.previous as object, current: dns.bundle as object },
     });
   }
-  if (!dns.ok) {
+  if (!dns.ok && !dns.timedOut) {
     findings.push({
       category: "DNS",
       fingerprint: "dns-failure",
@@ -761,40 +933,17 @@ export async function runWebsiteMonitor(websiteId: string, opts?: { includeSlow?
   }
 
   if (opts?.includeSlow) {
-    const domain = await checkDomain(websiteId, site.url);
-    const stored = domain.expiresAt || (await prisma.domainRecord.findUnique({ where: { websiteId } }))?.expiresAt || null;
-    const classified = classifyDomainExpiry({
-      daysRemaining: daysUntil(stored),
-      rdapOk: domain.rdapOk,
-      warnDays: cfg.domainWarnDays,
-      critDays: cfg.domainCritDays,
-    });
-    if (classified.severity) {
-      findings.push({
-        category: "Domain",
-        fingerprint: "domain-expiring",
-        title: classified.band === "expired" ? "Your website domain has expired." : "Your website domain is expiring soon.",
-        meaning: "If the domain expires, your website and email could stop working entirely.",
-        action: stored ? `Renew your domain — ${daysUntil(stored)} days left.` : "Verify the expiry date with your registrar. Automatic lookup could not confirm it.",
-        who: "Domain registrar / developer",
-        severity: classified.severity,
-        evidence: { registrar: domain.registrar, source: domain.rdapOk ? "RDAP" : "unavailable" },
-      });
+    const [domainResult, smtpResult] = await Promise.allSettled([
+      checkDomain(websiteId, site.url),
+      checkSmtpHealth(websiteId, site.url),
+      checkPageSpeed(websiteId, site.url, site.organizationId),
+    ]);
+    if (domainResult.status === "fulfilled") {
+      findings.push(...domainFindings(websiteId, domainResult.value, cfg));
     }
-    const smtp = await checkSmtpHealth(websiteId, site.url);
-    if (smtp.smtpConnectOk === false) {
-      findings.push({
-        category: "SMTP",
-        fingerprint: "smtp-down",
-        title: "This domain's mail server is not accepting connections.",
-        meaning: "Email for the domain may not be delivered.",
-        action: "Check MX records and the mail host. MX existing is not the same as SMTP working.",
-        who: "Email / hosting provider",
-        severity: Severity.IMPORTANT,
-        evidence: { mxHealthy: smtp.mxHealthy, smtpConnectOk: smtp.smtpConnectOk },
-      });
+    if (smtpResult.status === "fulfilled") {
+      findings.push(...smtpFindings(smtpResult.value));
     }
-    await checkPageSpeed(websiteId, site.url, site.organizationId);
   }
 
   const authoritative = [
@@ -822,25 +971,20 @@ export async function runWebsiteMonitor(websiteId: string, opts?: { includeSlow?
 }
 
 export async function runHostingAlerts() {
+  const { emitHostingExpiryAlerts } = await import("../integrations/hostinger-sync");
   const accounts = await prisma.hostingAccount.findMany({ include: { website: true } });
   for (const h of accounts) {
     if (!h.expiresAt || h.website.monitoringPaused) continue;
-    const days = daysUntil(h.expiresAt);
-    const slot = hostingAlertSlot(days);
-    if (!slot) continue;
-    const fingerprint = `hosting-expiring-${slot}`;
-    await persistProblemsAndIncidents(h.websiteId, h.website.organizationId, [
-      {
-        category: "Hosting",
-        fingerprint,
-        title: days != null && days < 0 ? "Hosting for this website has expired." : `Hosting for this website expires in ${days} days.`,
-        meaning: "If hosting lapses, the website can go offline.",
-        action: "Renew with the hosting provider. This date is from the source shown on the website.",
-        who: "Hosting provider",
-        severity: days != null && days <= 7 ? Severity.CRITICAL : Severity.WARNING,
-        evidence: { expiresAt: h.expiresAt, source: h.source, provider: h.provider },
-      },
-    ], { mergeOnly: true });
+    const subscriptionId = h.subscriptionId || (h.source === DataSource.MANUAL ? "manual" : "unknown");
+    await emitHostingExpiryAlerts({
+      websiteId: h.websiteId,
+      organizationId: h.website.organizationId,
+      subscriptionId,
+      expiresAt: h.expiresAt,
+      provider: h.provider,
+      source: h.source,
+      renewed: false,
+    });
   }
 }
 
@@ -857,19 +1001,77 @@ export async function markStaleAgents() {
   });
 }
 
+export async function enqueueSlowChecks(websiteId: string) {
+  const site = await prisma.website.findUnique({ where: { id: websiteId }, select: { url: true, organizationId: true, monitoringPaused: true } });
+  if (!site || site.monitoringPaused) return [];
+  const host = hostnameOf(site.url);
+  const jobs = [];
+  if (isRdapEligibleHost(host)) jobs.push(await enqueueJob("domain-rdap", websiteId));
+  if (isRdapEligibleHost(host)) jobs.push(await enqueueJob("smtp-connect", websiteId));
+  const { pagespeedReady } = await import("../integrations/pagespeed");
+  if (await pagespeedReady(site.organizationId)) jobs.push(await enqueueJob("pagespeed-scan", websiteId));
+  return jobs;
+}
+
+async function processSlowJob(kind: SlowJobKind, websiteId: string) {
+  const site = await prisma.website.findUnique({ where: { id: websiteId } });
+  if (!site || site.monitoringPaused) return;
+  const cfg = await orgConfig(site.organizationId);
+  if (kind === "domain-rdap") {
+    const domain = await checkDomain(websiteId, site.url);
+    await persistProblemsAndIncidents(websiteId, site.organizationId, domainFindings(websiteId, domain, cfg), { authoritative: ["domain-expiring"] });
+    await recomputeWebsiteHealth(websiteId);
+    return;
+  }
+  if (kind === "smtp-connect") {
+    const smtp = await checkSmtpHealth(websiteId, site.url);
+    await persistProblemsAndIncidents(websiteId, site.organizationId, smtpFindings(smtp), { authoritative: ["smtp-down"] });
+    await recomputeWebsiteHealth(websiteId);
+    return;
+  }
+  await checkPageSpeed(websiteId, site.url, site.organizationId);
+}
+
+export async function drainSlowJobs(limit = 8) {
+  const claimed = await claimQueuedSlowJobs(limit);
+  await Promise.all(
+    claimed.map(async (job) => {
+      const started = Date.now();
+      try {
+        await processSlowJob(job.kind as SlowJobKind, job.websiteId!);
+        await finishJob(job.id, started);
+      } catch (err) {
+        console.error("[slow-job]", job.kind, job.websiteId, err);
+        await finishJob(job.id, started, err instanceof Error ? err.message : "failed");
+      }
+    }),
+  );
+  return claimed.length;
+}
+
 export async function runAllMonitors(opts?: { includeSlow?: boolean }) {
   const sites = await prisma.website.findMany({ where: { monitoringPaused: false }, select: { id: true } });
   for (const s of sites) {
     try {
-      await runJob("website-health-check", s.id, () => runWebsiteMonitor(s.id, opts));
+      await runJob("website-health-check", s.id, () => runWebsiteMonitor(s.id, { includeSlow: false }));
+      if (opts?.includeSlow) await enqueueSlowChecks(s.id);
     } catch (err) {
       console.error("[monitor]", s.id, err);
     }
   }
+  if (opts?.includeSlow) await drainSlowJobs(12);
 }
 
 export async function runSlowMonitors() {
-  await runAllMonitors({ includeSlow: true });
+  const sites = await prisma.website.findMany({ where: { monitoringPaused: false }, select: { id: true } });
+  for (const s of sites) {
+    try {
+      await enqueueSlowChecks(s.id);
+    } catch (err) {
+      console.error("[slow-enqueue]", s.id, err);
+    }
+  }
+  await drainSlowJobs(20);
   await runJob("hosting-expiry-check", null, () => runHostingAlerts());
   await markStaleAgents();
 }
@@ -881,9 +1083,12 @@ export async function runOrgMonitors(organizationId: string) {
   });
   for (const s of sites) {
     try {
-      await runWebsiteMonitor(s.id, { includeSlow: true });
+      await runWebsiteMonitor(s.id, { includeSlow: false });
+      await enqueueSlowChecks(s.id);
     } catch (err) {
       console.error("[monitor]", s.id, err);
     }
   }
+  void drainSlowJobs(8).catch((err) => console.error("[slow-drain]", err));
 }
+

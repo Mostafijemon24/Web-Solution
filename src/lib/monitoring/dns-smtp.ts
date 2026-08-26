@@ -1,6 +1,7 @@
 import net from "net";
 import tls from "tls";
 import { dnsRecordsEqual, hostnameOf } from "./classify";
+import { PROVIDER_TIMEOUT_MS, withDeadline } from "./timeouts";
 
 export type DnsBundle = {
   A: string[];
@@ -14,8 +15,21 @@ export type DnsBundle = {
   dkim: string | null;
 };
 
-export async function resolveDns(url: string): Promise<DnsBundle> {
-  const host = hostnameOf(url);
+async function resolveBundle(host: string): Promise<DnsBundle> {
+  const ip = net.isIP(host);
+  if (ip) {
+    return {
+      A: ip === 4 ? [host] : [],
+      AAAA: ip === 6 ? [host] : [],
+      CNAME: [],
+      MX: [],
+      NS: [],
+      TXT: [],
+      spf: null,
+      dmarc: null,
+      dkim: null,
+    };
+  }
   const dns = await import("dns").then((m) => m.promises);
   const A = await dns.resolve4(host).catch(() => [] as string[]);
   const AAAA = await dns.resolve6(host).catch(() => [] as string[]);
@@ -44,45 +58,79 @@ export async function resolveDns(url: string): Promise<DnsBundle> {
   return { A, AAAA, CNAME, MX, NS, TXT, spf, dmarc, dkim };
 }
 
+export async function resolveDns(url: string): Promise<DnsBundle> {
+  const host = hostnameOf(url);
+  return withDeadline("dns", PROVIDER_TIMEOUT_MS.dns, () => resolveBundle(host));
+}
+
 export function dnsChanged(prev: unknown, next: DnsBundle) {
   return !dnsRecordsEqual(prev, { A: next.A, AAAA: next.AAAA, CNAME: next.CNAME, MX: next.MX, NS: next.NS, TXT: next.TXT });
 }
 
-export async function smtpConnect(mxHost: string, timeoutMs = 8000): Promise<{ ok: boolean; tlsOk: boolean; banner?: string; error?: string }> {
+export async function smtpConnect(
+  mxHost: string,
+  timeoutMs: number = PROVIDER_TIMEOUT_MS.smtp,
+): Promise<{ ok: boolean; tlsOk: boolean; banner?: string; error?: string; timedOut?: boolean }> {
   const host = mxHost.replace(/\.$/, "");
   return new Promise((resolve) => {
-    const socket = net.connect({ host, port: 25 }, () => undefined);
     let buf = "";
-    let done = false;
-    const finish = (r: { ok: boolean; tlsOk: boolean; banner?: string; error?: string }) => {
-      if (done) return;
-      done = true;
-      socket.destroy();
+    let stage: "greeting" | "ehlo" | "starttls" | "done" = "greeting";
+    let finished = false;
+    let socket: net.Socket | null = null;
+    let secure: tls.TLSSocket | null = null;
+    const finish = (r: { ok: boolean; tlsOk: boolean; banner?: string; error?: string; timedOut?: boolean }) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(wall);
+      try {
+        secure?.destroy();
+      } catch {
+        /* ignore */
+      }
+      try {
+        socket?.destroy();
+      } catch {
+        /* ignore */
+      }
       resolve(r);
     };
+    const wall = setTimeout(() => finish({ ok: false, tlsOk: false, error: "TIMEOUT", timedOut: true }), timeoutMs);
+    socket = net.connect({ host, port: 25 });
     socket.setTimeout(timeoutMs);
-    socket.on("timeout", () => finish({ ok: false, tlsOk: false, error: "SMTP timeout" }));
+    socket.on("timeout", () => finish({ ok: false, tlsOk: false, error: "TIMEOUT", timedOut: true }));
     socket.on("error", (err) => finish({ ok: false, tlsOk: false, error: err.message }));
     socket.on("data", (chunk) => {
+      if (finished) return;
       buf += chunk.toString("utf8");
-      if (/^220 /m.test(buf) && !buf.includes("EHLO ")) {
-        socket.write("EHLO websolution.monitor\r\n");
+      if (stage === "greeting" && /^220 /m.test(buf)) {
+        stage = "ehlo";
+        socket?.write("EHLO websolution.monitor\r\n");
         return;
       }
-      if (/^250[\s-]/m.test(buf) && /STARTTLS/i.test(buf)) {
-        socket.write("STARTTLS\r\n");
+      if (stage === "ehlo" && /^250 /m.test(buf)) {
+        if (/STARTTLS/i.test(buf)) {
+          stage = "starttls";
+          socket?.write("STARTTLS\r\n");
+          return;
+        }
+        finish({ ok: true, tlsOk: false, banner: buf.slice(0, 200) });
         return;
       }
-      if (/^220 /m.test(buf) && /STARTTLS/i.test(buf.split("\n").slice(-3).join("\n"))) {
-        const secure = tls.connect({ socket, servername: host, rejectUnauthorized: false }, () => {
-          finish({ ok: true, tlsOk: true, banner: buf.slice(0, 200) });
-          secure.end();
-        });
-        secure.on("error", () => finish({ ok: true, tlsOk: false, banner: buf.slice(0, 200) }));
-        return;
-      }
-      if (/^250[\s-]/m.test(buf) && buf.includes("EHLO")) {
-        finish({ ok: true, tlsOk: /STARTTLS/i.test(buf), banner: buf.slice(0, 200) });
+      if (stage === "starttls") {
+        const last = buf
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .slice(-1)[0];
+        if (last && /^220 /.test(last)) {
+          stage = "done";
+          secure = tls.connect({ socket: socket!, servername: host, rejectUnauthorized: false }, () => {
+            finish({ ok: true, tlsOk: true, banner: buf.slice(0, 200) });
+          });
+          secure.setTimeout(timeoutMs);
+          secure.on("timeout", () => finish({ ok: true, tlsOk: false, banner: buf.slice(0, 200), error: "TLS handshake timeout" }));
+          secure.on("error", () => finish({ ok: true, tlsOk: false, banner: buf.slice(0, 200) }));
+        }
       }
     });
   });

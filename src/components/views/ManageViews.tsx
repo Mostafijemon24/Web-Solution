@@ -113,7 +113,32 @@ export function ConnectView() {
         )}
         {step === 3 && (
           <div style={{ color: "var(--muted)", marginBottom: 22 }}>
-            <p>Install the Web Solution Monitoring Agent on WordPress (zip or single-file plugin), then enter the credentials from the next step. No administrator passwords are stored here.</p>
+            <p>Download the Web Solution Monitoring Agent, then upload it in WordPress. The next step gives you the Site ID, token and ingest URL to paste into the plugin. No administrator passwords are stored here.</p>
+            <a
+              href="/api/v1/plugin"
+              download="web-solution-agent.zip"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 8,
+                margin: "4px 0 16px",
+                padding: "12px 18px",
+                borderRadius: 11,
+                border: "none",
+                background: "var(--accent)",
+                color: "#fff",
+                font: "700 14px inherit",
+                textDecoration: "none",
+                cursor: "pointer",
+              }}
+            >
+              Download plugin (.zip)
+            </a>
+            <ol style={{ margin: "0 0 14px", paddingLeft: 18, fontSize: 14, lineHeight: 1.55 }}>
+              <li>Download the zip above.</li>
+              <li>In WordPress: Plugins → Add New → Upload Plugin → choose the zip → Install Now → Activate.</li>
+              <li>Open Settings → Web Solution and wait for the next step to copy Site ID, token and ingest URL.</li>
+            </ol>
             <p style={{ fontSize: 13 }}>External HTTP/SSL/DNS monitoring starts after the first scheduled check even without the plugin. Internal users, logins, file integrity and malware require the agent.</p>
           </div>
         )}
@@ -301,6 +326,9 @@ export function IntegrationsView() {
                     setToast(r.message || (r.ok ? `${g.name} connection is working` : `Test failed`));
                     await reload();
                   }} style={{ padding: "9px 13px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--surface)", font: "700 13px inherit", cursor: "pointer" }}>Test</button>
+                )}
+                {g.key === "wp" && (
+                  <a href="/api/v1/plugin" download="web-solution-agent.zip" style={{ padding: "9px 13px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--surface)", font: "700 13px inherit", cursor: "pointer", color: "inherit", textDecoration: "none" }}>Download plugin</a>
                 )}
                 {g.key === "smtp" && (connected || g.status === "healthy") && (
                   <button onClick={async () => {

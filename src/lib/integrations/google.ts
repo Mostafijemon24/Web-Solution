@@ -136,9 +136,23 @@ export async function listGa4Properties(access: string) {
 }
 
 export async function selectGoogleResource(organizationId: string, key: "gsc" | "ga4", resourceId: string) {
-  const access = await refreshAccess(organizationId, key);
-  if (key === "gsc") {
-    const probe = await fetchGsc(access, resourceId);
+  try {
+    const access = await refreshAccess(organizationId, key);
+    if (key === "gsc") {
+      const probe = await fetchGsc(access, resourceId);
+      await prisma.integration.update({
+        where: { organizationId_key: { organizationId, key } },
+        data: {
+          selectedResource: resourceId,
+          status: STATUS.HEALTHY,
+          lastVerifiedAt: new Date(),
+          lastSyncAt: new Date(),
+          lastError: null,
+        },
+      });
+      return { ok: true, sample: probe };
+    }
+    const probe = await fetchGa4(access, resourceId);
     await prisma.integration.update({
       where: { organizationId_key: { organizationId, key } },
       data: {
@@ -150,69 +164,92 @@ export async function selectGoogleResource(organizationId: string, key: "gsc" | 
       },
     });
     return { ok: true, sample: probe };
+  } catch (err) {
+    const detail = err instanceof Error ? err.message.slice(0, 280) : "Google property verification failed";
+    await prisma.integration.update({
+      where: { organizationId_key: { organizationId, key } },
+      data: { status: STATUS.ERROR, lastError: detail, lastTestAt: new Date() },
+    });
+    return { ok: false, detail };
   }
-  const probe = await fetchGa4(access, resourceId);
-  await prisma.integration.update({
-    where: { organizationId_key: { organizationId, key } },
-    data: {
-      selectedResource: resourceId,
-      status: STATUS.HEALTHY,
-      lastVerifiedAt: new Date(),
-      lastSyncAt: new Date(),
-      lastError: null,
-    },
-  });
-  return { ok: true, sample: probe };
 }
 
 export async function fetchGsc(access: string, siteUrl: string) {
   const end = new Date();
   const start = new Date(Date.now() - 7 * 86400000);
   const fmt = (d: Date) => d.toISOString().slice(0, 10);
-  const res = await fetch(`https://www.googleapis.com/webmasters/v3/sites/${encodeURIComponent(siteUrl)}/searchAnalytics/query`, {
+  const headers = { Authorization: `Bearer ${access}`, "Content-Type": "application/json" };
+  const endpoint = `https://www.googleapis.com/webmasters/v3/sites/${encodeURIComponent(siteUrl)}/searchAnalytics/query`;
+  const range = { startDate: fmt(start), endDate: fmt(end) };
+  const totalsRes = await fetch(endpoint, {
     method: "POST",
-    headers: { Authorization: `Bearer ${access}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      startDate: fmt(start),
-      endDate: fmt(end),
-      dimensions: ["query"],
-      rowLimit: 25,
-    }),
+    headers,
+    body: JSON.stringify(range),
   });
-  if (!res.ok) throw new Error(`Search Console query ${res.status}`);
-  const data = (await res.json()) as {
-    rows?: { keys?: string[]; clicks?: number; impressions?: number; ctr?: number; position?: number }[];
+  if (!totalsRes.ok) throw new Error(`Search Console query ${totalsRes.status}`);
+  const totals = (await totalsRes.json()) as {
+    rows?: { clicks?: number; impressions?: number; ctr?: number; position?: number }[];
   };
-  const rows = data.rows || [];
-  const clicks = rows.reduce((a, r) => a + (r.clicks || 0), 0);
-  const impressions = rows.reduce((a, r) => a + (r.impressions || 0), 0);
-  return { clicks, impressions, ctr: impressions ? clicks / impressions : 0, position: rows[0]?.position ?? null, queries: rows };
+  const aggregate = totals.rows?.[0] || {};
+  const queryRes = await fetch(endpoint, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ ...range, dimensions: ["query"], rowLimit: 25 }),
+  });
+  const queryData = queryRes.ok
+    ? ((await queryRes.json()) as { rows?: { keys?: string[]; clicks?: number; impressions?: number; ctr?: number; position?: number }[] })
+    : { rows: [] };
+  const clicks = aggregate.clicks ?? 0;
+  const impressions = aggregate.impressions ?? 0;
+  return {
+    clicks,
+    impressions,
+    ctr: aggregate.ctr ?? (impressions ? clicks / impressions : 0),
+    position: aggregate.position ?? null,
+    queries: queryData.rows || [],
+  };
 }
 
 export async function fetchGa4(access: string, property: string) {
   const id = property.startsWith("properties/") ? property : `properties/${property}`;
-  const res = await fetch(`https://analyticsdata.googleapis.com/v1beta/${id}:runReport`, {
+  const headers = { Authorization: `Bearer ${access}`, "Content-Type": "application/json" };
+  const totalsRes = await fetch(`https://analyticsdata.googleapis.com/v1beta/${id}:runReport`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${access}`, "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify({
       dateRanges: [{ startDate: "7daysAgo", endDate: "today" }],
       metrics: [{ name: "activeUsers" }, { name: "sessions" }, { name: "engagementRate" }, { name: "organicGoogleSearchClicks" }],
+    }),
+  });
+  if (!totalsRes.ok) throw new Error(`Analytics Data ${totalsRes.status}`);
+  const totals = (await totalsRes.json()) as {
+    rows?: { metricValues?: { value?: string }[] }[];
+  };
+  const t = totals.rows?.[0]?.metricValues || [];
+  const users = Number(t[0]?.value || 0);
+  const sessions = Number(t[1]?.value || 0);
+  const engagement = Number(t[2]?.value || 0);
+  const channelRes = await fetch(`https://analyticsdata.googleapis.com/v1beta/${id}:runReport`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      dateRanges: [{ startDate: "7daysAgo", endDate: "today" }],
+      metrics: [{ name: "sessions" }],
       dimensions: [{ name: "sessionDefaultChannelGroup" }],
     }),
   });
-  if (!res.ok) throw new Error(`Analytics Data ${res.status}`);
-  const data = (await res.json()) as {
-    rows?: { dimensionValues?: { value?: string }[]; metricValues?: { value?: string }[] }[];
-  };
-  let users = 0;
-  let sessions = 0;
-  let organic = 0;
-  for (const row of data.rows || []) {
-    users += Number(row.metricValues?.[0]?.value || 0);
-    sessions += Number(row.metricValues?.[1]?.value || 0);
-    if (/organic/i.test(row.dimensionValues?.[0]?.value || "")) organic += Number(row.metricValues?.[1]?.value || 0);
+  const channelData = channelRes.ok
+    ? ((await channelRes.json()) as { rows?: { dimensionValues?: { value?: string }[]; metricValues?: { value?: string }[] }[] })
+    : { rows: [] };
+  let organic = Number(t[3]?.value || 0);
+  const traffic: { channel: string; sessions: number }[] = [];
+  for (const row of channelData.rows || []) {
+    const channel = row.dimensionValues?.[0]?.value || "Unknown";
+    const count = Number(row.metricValues?.[0]?.value || 0);
+    traffic.push({ channel, sessions: count });
+    if (/organic/i.test(channel) && !t[3]?.value) organic += count;
   }
-  return { users, sessions, organic, payload: data };
+  return { users, sessions, organic, engagement, traffic, payload: { totals, channels: channelData } };
 }
 
 export function detectTrafficAnomaly(prev: { users?: number | null; sessions?: number | null; organic?: number | null }, next: { users: number; sessions: number; organic: number }, dropPct = 50, spikePct = 300) {
