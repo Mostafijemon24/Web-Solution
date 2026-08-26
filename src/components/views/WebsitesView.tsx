@@ -20,6 +20,8 @@ type Site = {
   sslLabel: string;
   domainLabel: string;
   hasProblem: boolean;
+  agentMonitoring?: { label: string; k: string };
+  agentConnected?: boolean;
 };
 
 export function WebsitesView() {
@@ -68,6 +70,7 @@ export function WebsitesView() {
           {filtered.map((w) => {
             const crit = w.status === "CRITICAL";
             const prob = w.status !== "HEALTHY" && w.status !== "NOT_MONITORED" && w.status !== "PAUSED";
+            const agentOk = w.agentConnected === true || w.agentMonitoring?.k === "ok";
             return (
               <div key={w.id} style={{ background: "var(--surface)", border: "1px solid var(--border)", borderTop: `4px solid ${kColor(w.k)}`, borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
@@ -81,22 +84,27 @@ export function WebsitesView() {
                     <div style={{ fontSize: 10, color: "var(--muted)", fontWeight: 700 }}>SCORE</div>
                   </div>
                 </div>
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 7, alignSelf: "flex-start", fontSize: 13, fontWeight: 800, color: kColor(w.k), background: kSoft(w.k), padding: "5px 12px", borderRadius: 20 }}>
-                  <span style={{ width: 8, height: 8, borderRadius: "50%", background: kColor(w.k) }} />
-                  {w.statusLabel}
-                </span>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 13, fontWeight: 800, color: kColor(w.k), background: kSoft(w.k), padding: "5px 12px", borderRadius: 20 }}>
+                    <span style={{ width: 8, height: 8, borderRadius: "50%", background: kColor(w.k) }} />
+                    {w.statusLabel}
+                  </span>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 13, fontWeight: 800, color: agentOk ? "var(--ok)" : "var(--warn)", background: agentOk ? "var(--ok-soft)" : "var(--warn-soft)", padding: "5px 12px", borderRadius: 20 }}>
+                    Agent {agentOk ? "Connected" : "Not Connected"}
+                  </span>
+                </div>
                 <div style={{ fontSize: 14, color: "var(--text)", opacity: 0.85, minHeight: 20 }}>{w.message}</div>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, fontSize: 12, paddingTop: 4, borderTop: "1px solid var(--border)" }}>
                   <div style={{ paddingTop: 8 }}><span style={{ color: "var(--muted)" }}>SSL</span> <span style={{ fontWeight: 700 }}>{w.sslLabel}</span></div>
                   <div style={{ paddingTop: 8 }}><span style={{ color: "var(--muted)" }}>Domain</span> <span style={{ fontWeight: 700 }}>{w.domainLabel}</span></div>
-                  <div><span style={{ color: "var(--muted)" }}>Security</span> <span style={{ fontWeight: 700 }}>{w.k === "crit" ? "Problem" : "Healthy"}</span></div>
+                  <div><span style={{ color: "var(--muted)" }}>Security</span> <span style={{ fontWeight: 700 }}>{!agentOk ? "Requires Agent" : w.k === "crit" ? "Problem" : "Checked"}</span></div>
                   <div><span style={{ color: "var(--muted)" }}>Checked</span> <span style={{ fontWeight: 700 }}>{w.lastChecked}</span></div>
                 </div>
                 <button
-                  onClick={() => router.push(w.status === "NOT_MONITORED" ? "/websites/new" : prob ? `/problems/${w.id}` : `/websites/${w.id}`)}
+                  onClick={() => router.push(w.status === "NOT_MONITORED" && !agentOk ? "/websites/new" : prob ? `/problems/${w.id}` : `/websites/${w.id}`)}
                   style={{ marginTop: 2, padding: 11, borderRadius: 11, border: crit ? "none" : "1px solid var(--border)", background: crit ? "var(--crit)" : "var(--surface)", color: crit ? "#fff" : "var(--text)", font: "700 14px inherit", cursor: "pointer" }}
                 >
-                  {w.status === "NOT_MONITORED" ? "Connect Site" : prob ? (w.message.toLowerCase().includes("security") ? "Investigate" : "View Problem") : "View Website"}
+                  {prob ? (w.message.toLowerCase().includes("security") ? "Investigate" : "View Problem") : "View Website"}
                 </button>
               </div>
             );

@@ -38,6 +38,7 @@ type Site = {
   hasProblem: boolean;
   externalMonitoring?: { label: string; k: string };
   agentMonitoring?: { label: string; k: string };
+  agentConnected?: boolean;
 };
 
 type ExpiryPair = {
@@ -108,8 +109,9 @@ export function DashboardView() {
 
   const c = data.counts;
   const attn = data.sites.filter((s) => s.status !== "HEALTHY" && s.status !== "NOT_MONITORED" && s.status !== "PAUSED");
+  const agentMissing = data.sites.filter((s) => s.agentConnected !== true && s.agentMonitoring?.k !== "ok").length;
   const stats = [
-    { label: "Total Websites", value: c.total, color: "var(--accent)", hint: "Under monitoring", href: "/websites" },
+    { label: "Total Websites", value: c.total, color: "var(--accent)", hint: agentMissing ? "Added — agent not connected" : "Under monitoring", href: "/websites" },
     { label: "Healthy", value: c.healthy, color: "var(--ok)", hint: "Working normally", href: "/websites?filter=healthy" },
     { label: "Need Attention", value: c.attention, color: "var(--warn)", hint: "Look soon", href: "/websites?filter=attention" },
     { label: "Critical", value: c.critical, color: "var(--crit)", hint: "Review now", href: "/websites?filter=critical" },
@@ -144,15 +146,21 @@ export function DashboardView() {
           <h1 style={{ margin: "5px 0 0", fontSize: 31, fontWeight: 800, letterSpacing: "-.025em" }}>Website Health Overview</h1>
           <p data-tour="dash-summary" style={{ margin: "9px 0 0", fontSize: 16, color: "var(--muted)", maxWidth: 680 }}>
             {c.total === 0
-              ? "No websites are connected yet. Add a website to start monitoring, protecting and managing your portfolio."
-              : `Your websites are generally healthy — ${c.healthy} of ${c.total} are working normally. ${c.attention + c.critical} need attention, and ${c.critical} need it urgently.`}
+              ? "No websites added yet. Add a website to start external monitoring. WordPress login, users and file integrity need the agent plugin."
+              : agentMissing
+                ? `${c.total} website${c.total === 1 ? "" : "s"} added. External monitoring can run without the plugin. WordPress agent is not connected on ${agentMissing} site${agentMissing === 1 ? "" : "s"} — install the plugin to finish setup.`
+                : `Your websites are generally healthy — ${c.healthy} of ${c.total} are working normally. ${c.attention + c.critical} need attention, and ${c.critical} need it urgently.`}
           </p>
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12 }}>
-            {data.sites.slice(0, 6).map((s) => (
-              <span key={s.id} style={{ fontSize: 12, fontWeight: 700, color: "var(--muted)", background: "var(--surface-2)", padding: "6px 10px", borderRadius: 20 }}>
-                {s.name}: External {s.externalMonitoring?.label || "Unknown"} · Agent {s.agentMonitoring?.label || "Not Connected"}
-              </span>
-            ))}
+            {data.sites.slice(0, 6).map((s) => {
+              const agentOk = s.agentConnected || s.agentMonitoring?.k === "ok";
+              return (
+                <span key={s.id} style={{ fontSize: 12, fontWeight: 700, color: "var(--muted)", background: "var(--surface-2)", padding: "6px 10px", borderRadius: 20 }}>
+                  {s.name}: External {s.externalMonitoring?.label || "Unknown"} ·{" "}
+                  <span style={{ color: agentOk ? "var(--ok)" : "var(--warn)" }}>Agent {s.agentMonitoring?.label || "Not Connected"}</span>
+                </span>
+              );
+            })}
           </div>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -366,7 +374,7 @@ export function DashboardView() {
           <button onClick={() => router.push("/notifications")} style={{ marginLeft: "auto", background: "transparent", border: "none", color: "var(--accent)", font: "700 14px inherit", cursor: "pointer" }}>View all →</button>
         </div>
         <div style={{ display: "flex", flexDirection: "column" }}>
-          {data.recent.length === 0 && <div style={{ color: "var(--muted)" }}>No activity yet. Connect a website to start monitoring.</div>}
+          {data.recent.length === 0 && <div style={{ color: "var(--muted)" }}>No activity yet. Add a website to start external monitoring.</div>}
           {data.recent.map((r, i) => (
             <div key={i} style={{ display: "flex", alignItems: "center", gap: 14, padding: "12px 0", borderTop: "1px solid var(--border)" }}>
               <span style={{ width: 30, height: 30, flexShrink: 0, borderRadius: 9, background: kSoft(r.k), color: kColor(r.k), display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 800 }}>{r.glyph}</span>

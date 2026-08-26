@@ -37,7 +37,9 @@ export function WebsiteDetailView() {
           {Boolean(data.layers) && (
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12, fontSize: 13, fontWeight: 700 }}>
               <span>External {(data.layers as { external?: { label: string } }).external?.label}</span>
-              <span>Agent {(data.layers as { agent?: { label: string } }).agent?.label}</span>
+              <span style={{ color: (data.layers as { agent?: { k?: string } }).agent?.k === "ok" ? "var(--ok)" : "var(--warn)" }}>
+                Agent {(data.layers as { agent?: { label: string } }).agent?.label || "Not Connected"}
+              </span>
             </div>
           )}
           {Boolean(data.hasProblem) && (

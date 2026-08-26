@@ -66,7 +66,8 @@ export function ConnectView() {
         setVerify(r.checks || null);
         setConnected(Boolean(r.connected));
         if (!r.connected) {
-          setError(Object.values(r.checks || {}).find((c) => !c.ok)?.detail || "Verification did not succeed yet.");
+          setError("WordPress agent is not connected yet. External monitoring can still run. Install the plugin, save Site ID / token / ingest URL, then Test Connection.");
+          setStep(5);
           return;
         }
       }
@@ -176,14 +177,19 @@ export function ConnectView() {
                 <strong>{k === "external" ? "External Check" : k === "agent" ? "Agent Connection" : k === "auth" ? "Authentication" : k === "websiteMatch" ? "Website Match" : "Last Heartbeat"}:</strong> {v.ok ? "✓ Passed" : "✕ Failed"} — {v.detail}
               </div>
             ))}
-            <div style={{ fontWeight: 800, color: connected ? "var(--ok)" : "var(--muted)" }}>Connection: {connected ? "CONNECTED" : "Not connected"}</div>
+            <div style={{ fontWeight: 800, color: connected ? "var(--ok)" : "var(--warn)" }}>Agent: {connected ? "Connected" : "Not connected"}</div>
+            {step === 5 && !connected && (
+              <button type="button" onClick={() => { setError(""); setStep(6); }} style={{ marginTop: 8, padding: "8px 12px", borderRadius: 9, border: "1px solid var(--border)", background: "var(--surface)", font: "700 12px inherit", cursor: "pointer" }}>
+                Continue without plugin (external monitoring only)
+              </button>
+            )}
           </div>
         )}
         {step === 8 && (
           <div style={{ textAlign: "center", padding: "20px 0 26px" }}>
-            <div style={{ width: 70, height: 70, margin: "0 auto 14px", borderRadius: "50%", background: "var(--ok-soft)", color: "var(--ok)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 34 }}>✓</div>
-            <div style={{ fontSize: 20, fontWeight: 800, color: "var(--ok)" }}>Website Connected Successfully</div>
-            <div style={{ color: "var(--muted)", marginTop: 6 }}>Monitoring is now active — inside WordPress and from our external engine.</div>
+            <div style={{ width: 70, height: 70, margin: "0 auto 14px", borderRadius: "50%", background: connected ? "var(--ok-soft)" : "var(--warn-soft)", color: connected ? "var(--ok)" : "var(--warn)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 34 }}>{connected ? "✓" : "!"}</div>
+            <div style={{ fontSize: 20, fontWeight: 800, color: connected ? "var(--ok)" : "var(--warn)" }}>{connected ? "WordPress agent connected" : "Website added — agent not connected"}</div>
+            <div style={{ color: "var(--muted)", marginTop: 6 }}>{connected ? "Internal WordPress telemetry and external monitoring are both active." : "External HTTP/SSL/DNS monitoring can run. Install the plugin and save the credentials from step 4 to connect the agent. This site is not marked connected until a heartbeat arrives."}</div>
           </div>
         )}
         <div style={{ display: "flex", gap: 10, justifyContent: "space-between" }}>

@@ -703,18 +703,21 @@ export async function recomputeWebsiteHealth(websiteId: string) {
   const domainDays = daysUntil(site.domain?.expiresAt);
   const backupAgeDays = site.backups[0] ? Math.ceil((Date.now() - site.backups[0].takenAt.getTime()) / 86400000) : null;
   const malwareScanned = Boolean(site.malwareScans[0]?.completedAt);
+  const agentLive = Boolean(site.connection?.lastHeartbeatAt);
   const parts = [
     { key: "availability" as const, label: "Availability", score: latestHttp?.ok === false ? 15 : latestHttp?.ok ? 99 : 50, weight: weights.availability },
     {
       key: "security" as const,
       label: "Security",
-      score: site.malwareEvents.length
-        ? 20
-        : site.fileChanges.length
-          ? 45
-          : malwareScanned
-            ? 90
-            : 55,
+      score: !agentLive
+        ? 50
+        : site.malwareEvents.length
+          ? 20
+          : site.fileChanges.length
+            ? 45
+            : malwareScanned
+              ? 90
+              : 50,
       weight: weights.security,
     },
     {
@@ -732,7 +735,7 @@ export async function recomputeWebsiteHealth(websiteId: string) {
       score: site.smtp?.smtpConnectOk === true ? 95 : site.smtp?.smtpConnectOk === false ? 35 : site.smtp?.mxHealthy ? 70 : 50,
       weight: weights.email,
     },
-    { key: "backup" as const, label: "Backups", score: backupAgeDays == null ? 50 : backupAgeDays > 7 ? 45 : 95, weight: weights.backup },
+    { key: "backup" as const, label: "Backups", score: !agentLive || backupAgeDays == null ? 50 : backupAgeDays > 7 ? 45 : 95, weight: weights.backup },
   ];
   const critical = site.incidents.some((i) => i.severity === Severity.CRITICAL);
   const score = computeHealthScore(parts, critical);

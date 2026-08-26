@@ -138,6 +138,8 @@ describe("status honesty", () => {
     expect(displayStatus({ configured: true, lastChecked: null, ok: true }).state).toBe("unknown");
     expect(displayStatus({ configured: true, lastChecked: new Date(), ok: true }).state).toBe("healthy");
     expect(agentDisplay({ status: "NEVER_CONNECTED" }).label).toBe("Not Connected");
+    expect(agentDisplay({ status: "CONNECTED" }).label).toBe("Not Connected");
+    expect(agentDisplay({ status: "CONNECTED", lastHeartbeatAt: new Date() }).label).toBe("Connected");
   });
 });
 

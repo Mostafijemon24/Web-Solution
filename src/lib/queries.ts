@@ -26,7 +26,7 @@ export function statusMeta(status: string) {
     ATTENTION: { label: "Needs Attention", k: "warn", glyph: "!", msg: "Something needs a look soon." },
     IMPORTANT: { label: "Important", k: "imp", glyph: "!", msg: "Action recommended soon." },
     CRITICAL: { label: "Critical", k: "crit", glyph: "✕", msg: "Immediate action required." },
-    NOT_MONITORED: { label: "Not Monitored", k: "gray", glyph: "?", msg: "Monitoring is not connected yet." },
+    NOT_MONITORED: { label: "Not Monitored", k: "gray", glyph: "?", msg: "Website added. External checks have not run yet, and the WordPress agent is not connected." },
     PAUSED: { label: "Not Monitored", k: "gray", glyph: "?", msg: "Monitoring is paused." },
   };
   return map[status] || map.NOT_MONITORED;
@@ -256,7 +256,7 @@ export function presentWebsite(s: {
     score: s.healthScore,
     scoreText: s.healthScore == null ? "—" : String(s.healthScore),
     lastChecked: s.lastCheckedAt ? timeAgo(s.lastCheckedAt) : "—",
-    message: problem?.title || meta.msg,
+    message: problem?.title || (agent.k === "ok" ? meta.msg : "WordPress agent is not connected. External HTTP/SSL/DNS can still run."),
     sslLabel:
       !s.certificate?.lastCheckedAt && sslDays == null
         ? "Unknown"
@@ -269,6 +269,7 @@ export function presentWebsite(s: {
     problemId: problem?.id,
     externalMonitoring: external,
     agentMonitoring: agent,
+    agentConnected: agent.k === "ok",
     httpResponseMs: s.performance?.ttfbMs ?? null,
     psiScore: s.performance?.psiPerformance ?? null,
     psiSource: s.performance?.source || "http",
