@@ -12,7 +12,22 @@ export async function GET() {
     const rules = await prisma.notificationRule.findMany({
       where: { organizationId: tenant.organization.id, userId: tenant.user.id },
     });
-    const org = await prisma.organization.findUnique({ where: { id: tenant.organization.id } });
+    const org = await prisma.organization.findUnique({
+      where: { id: tenant.organization.id },
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        logoPath: true,
+        website: true,
+        description: true,
+        email: true,
+        phone: true,
+        address: true,
+        country: true,
+        timezone: true,
+      },
+    });
     return {
       data: {
         settings: Object.fromEntries(rules.map((r) => [r.key, r.enabled])),

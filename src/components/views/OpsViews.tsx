@@ -5,32 +5,56 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { api } from "@/lib/client";
 import { chip, kColor, kSoft, tabStyle } from "@/lib/ui";
 import { Gauge, PageHead } from "@/components/ui/Bits";
+import { useShell } from "@/components/layout/shell-context";
 
 export function NotificationsView() {
+  const router = useRouter();
+  const shell = useShell();
   const [filter, setFilter] = useState("All");
-  const [rows, setRows] = useState<{ title: string; site: string; category: string; time: string; k: string; glyph: string }[]>([]);
+  const [rows, setRows] = useState<{ id: string; title: string; site: string; category: string; time: string; k: string; glyph: string; read?: boolean; href?: string }[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
   useEffect(() => {
-    api<{ data: typeof rows }>(`/api/v1/notifications?filter=${filter}`).then((r) => setRows(r.data));
+    api<{ data: typeof rows; unreadCount?: number }>(`/api/v1/notifications?filter=${encodeURIComponent(filter)}`).then((r) => {
+      setRows(r.data);
+      if (typeof r.unreadCount === "number") setUnreadCount(r.unreadCount);
+    });
   }, [filter]);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18, animation: "fadeUp .4s ease" }}>
-      <PageHead tour="notifications-top" title="Notification Center" sub="Everything that happened across your websites." />
+      <PageHead
+        tour="notifications-top"
+        title="Notification Center"
+        sub={`${unreadCount.toLocaleString()} unread. The top-bar badge is unread only — this list shows the latest 80 matching the selected filter. History is kept.`}
+      />
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-        {["All", "Critical", "Warning", "Information", "Resolved"].map((f) => (
+        {["All", "Unread", "Critical", "Warning", "Resolved"].map((f) => (
           <button key={f} onClick={() => setFilter(f)} style={chip(filter === f)}>{f}</button>
         ))}
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         {rows.length === 0 && <div style={{ color: "var(--muted)" }}>No notifications in this filter.</div>}
-        {rows.map((n, i) => (
-          <div key={i} style={{ background: "var(--surface)", border: "1px solid var(--border)", borderLeft: `4px solid ${kColor(n.k)}`, borderRadius: 13, boxShadow: "var(--shadow)", padding: "15px 18px", display: "flex", alignItems: "center", gap: 14 }}>
+        {rows.map((n) => (
+          <button
+            key={n.id}
+            onClick={async () => {
+              if (n.id) await api("/api/v1/notifications", { method: "POST", body: JSON.stringify({ ids: [n.id] }) });
+              if (n.href) router.push(n.href);
+              setRows((prev) => prev.map((row) => (row.id === n.id ? { ...row, read: true } : row)));
+              setUnreadCount((c) => {
+                const next = n.read ? c : Math.max(0, c - 1);
+                shell?.setUnreadCount?.(next);
+                return next;
+              });
+            }}
+            style={{ background: "var(--surface)", border: "1px solid var(--border)", borderLeft: `4px solid ${kColor(n.k)}`, borderRadius: 13, boxShadow: "var(--shadow)", padding: "15px 18px", display: "flex", alignItems: "center", gap: 14, textAlign: "left", color: "var(--text)", cursor: "pointer", opacity: n.read ? 0.72 : 1 }}
+          >
             <span style={{ width: 36, height: 36, flexShrink: 0, borderRadius: 10, background: kSoft(n.k), color: kColor(n.k), display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 800 }}>{n.glyph}</span>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 15, fontWeight: 700 }}>{n.title}</div>
+              <div style={{ fontSize: 15, fontWeight: 700 }}>{n.title}{n.read ? "" : " · Unread"}</div>
               <div style={{ fontSize: 13, color: "var(--muted)" }}>{n.site} · {n.category}</div>
             </div>
             <span style={{ fontSize: 12, color: "var(--muted)", flexShrink: 0 }}>{n.time}</span>
-          </div>
+          </button>
         ))}
       </div>
     </div>
@@ -83,62 +107,82 @@ export function IncidentsView() {
 
 export function RenewalsView() {
   const router = useRouter();
-  const [range, setRange] = useState(90);
-  const [rows, setRows] = useState<{ websiteId: string; site: string; type: string; days: number; daysLabel: string; provider: string; source: string; autoLabel: string; k: string; glyph: string; statusLabel: string }[]>([]);
+  const [range, setRange] = useState(0);
+  const [rows, setRows] = useState<{ websiteId: string; site: string; host?: string; type: string; days: number; daysLabel: string; expiresAt?: string; provider: string; source: string; autoLabel: string; k: string; glyph: string; statusLabel: string }[]>([]);
   useEffect(() => {
     api<{ data: typeof rows }>("/api/v1/renewals").then((r) => setRows(r.data));
   }, []);
-  const filtered = rows.filter((r) => r.days <= range);
-  const crit = rows.filter((r) => r.days <= 6).length;
-  const exp = rows.filter((r) => r.days > 6 && r.days <= 29).length;
-  const up = rows.filter((r) => r.days > 29 && r.days <= 90).length;
+  const filtered = range === 0 ? rows : rows.filter((r) => r.days <= range);
+  const groups = (["Domain", "Hosting", "SSL"] as const).map((type) => {
+    const list = filtered.filter((r) => r.type === type);
+    const crit = list.filter((r) => r.days <= 6).length;
+    const warn = list.filter((r) => r.days > 6 && r.days <= 29).length;
+    const ok = list.filter((r) => r.days > 29).length;
+    const soonest = [...list].sort((a, b) => a.days - b.days)[0];
+    const headK = crit ? "crit" : warn ? "warn" : list.length ? "ok" : "gray";
+    const glyph = type === "Domain" ? "🌐" : type === "Hosting" ? "🖥" : "🔒";
+    return { type, list, crit, warn, ok, soonest, headK, glyph };
+  });
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20, animation: "fadeUp .4s ease" }}>
-      <PageHead title="Renewals & Expirations" sub="Every domain, SSL, hosting and license renewal across your portfolio — so nothing lapses by surprise." />
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(200px,1fr))", gap: 14 }}>
-        {[
-          { label: "Critical (≤7d)", value: crit, k: "crit" },
-          { label: "Expiring soon", value: exp, k: "warn" },
-          { label: "Upcoming (≤90d)", value: up, k: "info" },
-        ].map((s) => (
-          <div key={s.label} style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 18 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-              <span style={{ fontSize: 12, fontWeight: 800, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".05em" }}>{s.label}</span>
-              <span style={{ width: 11, height: 11, borderRadius: "50%", background: kColor(s.k) }} />
+      <PageHead title="Expiration Center" sub="Domain, hosting and SSL are tracked separately — a domain and its hosting can live with different providers. The Source badge shows whether a date is verified via API/RDAP or entered manually." />
+      <div data-tour="ren-filter" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(220px,1fr))", gap: 14 }}>
+        {groups.map((g) => (
+          <div key={g.type} style={{ background: "var(--surface)", border: "1px solid var(--border)", borderTop: `4px solid ${kColor(g.headK)}`, borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 18 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 9, marginBottom: 10 }}>
+              <span style={{ fontSize: 18 }}>{g.glyph}</span>
+              <span style={{ fontSize: 16, fontWeight: 800 }}>{g.type}</span>
+              <span style={{ marginLeft: "auto", fontSize: 12, color: "var(--muted)", fontWeight: 700 }}>{g.list.length} tracked</span>
             </div>
-            <div style={{ fontSize: 38, fontWeight: 800, lineHeight: 1, color: kColor(s.k) }}>{s.value}</div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <span style={{ fontSize: 12, fontWeight: 800, color: "var(--crit)", background: "var(--crit-soft)", padding: "4px 10px", borderRadius: 20 }}>{g.crit} Critical</span>
+              <span style={{ fontSize: 12, fontWeight: 800, color: "var(--warn)", background: "var(--warn-soft)", padding: "4px 10px", borderRadius: 20 }}>{g.warn} Attention</span>
+              <span style={{ fontSize: 12, fontWeight: 800, color: "var(--ok)", background: "var(--ok-soft)", padding: "4px 10px", borderRadius: 20 }}>{g.ok} Healthy</span>
+            </div>
           </div>
         ))}
       </div>
-      <div data-tour="ren-filter" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
         <span style={{ fontSize: 13, fontWeight: 700, color: "var(--muted)" }}>Show items expiring within</span>
         <div style={{ display: "flex", background: "var(--surface-2)", borderRadius: 10, padding: 3 }}>
-          {[7, 30, 60, 90].map((d) => (
-            <button key={d} onClick={() => setRange(d)} style={{ padding: "6px 13px", borderRadius: 8, border: "none", background: range === d ? "var(--surface)" : "transparent", color: range === d ? "var(--text)" : "var(--muted)", font: "700 13px inherit", cursor: "pointer", boxShadow: range === d ? "var(--shadow)" : "none" }}>{d} days</button>
+          {([7, 30, 60, 90, 0] as const).map((d) => (
+            <button key={d} onClick={() => setRange(d)} style={{ padding: "6px 13px", borderRadius: 8, border: "none", background: range === d ? "var(--surface)" : "transparent", color: range === d ? "var(--text)" : "var(--muted)", font: "700 13px inherit", cursor: "pointer", boxShadow: range === d ? "var(--shadow)" : "none" }}>{d === 0 ? "All" : `${d} days`}</button>
           ))}
         </div>
       </div>
-      <div data-tour="ren-table" className="ws-table-scroll" style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", overflow: "hidden" }}>
-        <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1.1fr 1.2fr 1fr auto", gap: 12, padding: "12px 20px", borderBottom: "1px solid var(--border)", fontSize: 12, fontWeight: 800, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".04em" }}>
-          <div>Website</div><div>Type</div><div>Expires in</div><div>Provider · Source</div><div>Status</div><div />
-        </div>
-        {filtered.map((r) => (
-          <div key={r.site + r.type} style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1.1fr 1.2fr 1fr auto", gap: 12, alignItems: "center", padding: "14px 20px", borderBottom: "1px solid var(--border)" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 11, minWidth: 0 }}>
-              <span style={{ fontSize: 16 }}>{r.glyph}</span>
-              <div style={{ fontWeight: 700, fontSize: 14, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.site}</div>
+      <div data-tour="ren-table" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+        {groups.map((g) => (
+          <div key={g.type} className="ws-table-scroll" style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", overflow: "hidden" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "14px 20px", borderBottom: "1px solid var(--border)" }}>
+              <span style={{ fontSize: 17 }}>{g.glyph}</span>
+              <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>{g.type} expirations</h3>
+              <span style={{ marginLeft: "auto", fontSize: 12, fontWeight: 700, color: kColor(g.soonest?.k || "gray") }}>Soonest: {g.soonest?.daysLabel || "—"}</span>
             </div>
-            <div style={{ fontSize: 13, color: "var(--muted)", fontWeight: 600 }}>{r.type}</div>
-            <div style={{ fontSize: 14, fontWeight: 800, color: kColor(r.k) }}>{r.daysLabel}</div>
-            <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 13, fontWeight: 600 }}>{r.provider}</div>
-              <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 2 }}>
-                <span style={{ fontSize: 10, fontWeight: 800, color: r.source === "Hostinger API" || r.source === "RDAP" || r.source === "API" ? "var(--info)" : "var(--muted)", background: r.source === "Hostinger API" || r.source === "RDAP" || r.source === "API" ? "var(--info-soft)" : "var(--surface-2)", padding: "1px 7px", borderRadius: 6 }}>{r.source}</span>
-                <span style={{ fontSize: 11, color: "var(--muted)" }}>{r.autoLabel}</span>
+            <div style={{ display: "grid", gridTemplateColumns: "2fr 1.1fr 1.4fr 1fr auto", gap: 12, padding: "10px 20px", borderBottom: "1px solid var(--border)", fontSize: 11, fontWeight: 800, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".04em" }}>
+              <div>Website</div><div>Expires in</div><div>Provider · Source</div><div>Status</div><div />
+            </div>
+            {g.list.length === 0 && <div style={{ padding: "16px 20px", color: "var(--muted)", fontSize: 14 }}>No {g.type.toLowerCase()} dates in this window.</div>}
+            {g.list.map((r) => (
+              <div key={`${r.websiteId}-${r.type}`} style={{ display: "grid", gridTemplateColumns: "2fr 1.1fr 1.4fr 1fr auto", gap: 12, alignItems: "center", padding: "13px 20px", borderBottom: "1px solid var(--border)" }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: 700, fontSize: 14, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.host || r.site}</div>
+                  {r.host && r.site !== r.host ? <div style={{ fontSize: 12, color: "var(--muted)" }}>{r.site}</div> : null}
+                </div>
+                <div>
+                  <div style={{ fontSize: 14, fontWeight: 800, color: kColor(r.k) }}>{r.daysLabel}</div>
+                  <div style={{ fontSize: 12, color: "var(--muted)" }}>{r.expiresAt || "—"}</div>
+                </div>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>{r.provider}</div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 2 }}>
+                    <span style={{ fontSize: 10, fontWeight: 800, color: r.source === "Hostinger API" || r.source === "RDAP" || r.source === "API" ? "var(--info)" : "var(--muted)", background: r.source === "Hostinger API" || r.source === "RDAP" || r.source === "API" ? "var(--info-soft)" : "var(--surface-2)", padding: "1px 7px", borderRadius: 6 }}>{r.source}</span>
+                    <span style={{ fontSize: 11, color: "var(--muted)" }}>{r.autoLabel}</span>
+                  </div>
+                </div>
+                <div><span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 800, color: kColor(r.k), background: kSoft(r.k), padding: "4px 10px", borderRadius: 20 }}><span style={{ width: 7, height: 7, borderRadius: "50%", background: kColor(r.k) }} />{r.statusLabel}</span></div>
+                <button onClick={() => router.push(`/websites/${r.websiteId}`)} style={{ padding: "8px 13px", borderRadius: 9, border: "1px solid var(--border)", background: "var(--surface)", color: "var(--text)", font: "700 13px inherit", cursor: "pointer" }}>View</button>
               </div>
-            </div>
-            <div><span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 800, color: kColor(r.k), background: kSoft(r.k), padding: "4px 10px", borderRadius: 20 }}><span style={{ width: 7, height: 7, borderRadius: "50%", background: kColor(r.k) }} />{r.statusLabel}</span></div>
-            <button onClick={() => router.push(`/websites/${r.websiteId}`)} style={{ padding: "8px 13px", borderRadius: 9, border: "1px solid var(--border)", background: "var(--surface)", color: "var(--text)", font: "700 13px inherit", cursor: "pointer" }}>View</button>
+            ))}
           </div>
         ))}
       </div>

@@ -111,6 +111,26 @@ export function expectedHostOf(url: string) {
 
 export type SslBand = "expired" | "critical" | "warning" | "healthy" | "unknown" | "invalid";
 
+/** True when hostname is covered by a cert CN or SAN, including `*.example.com`. */
+export function hostMatchesCertificate(host: string, altNames: string, commonName?: string | null): boolean {
+  const h = host.toLowerCase().replace(/\.$/, "");
+  if (!h) return false;
+  const names = [
+    ...(commonName ? [commonName] : []),
+    ...altNames.split(/,\s*/).map((s) => s.replace(/^DNS:/i, "").trim()),
+  ]
+    .map((n) => n.toLowerCase().replace(/\.$/, ""))
+    .filter(Boolean);
+  return names.some((name) => {
+    if (name === h) return true;
+    if (!name.startsWith("*.")) return false;
+    const suffix = name.slice(1);
+    if (!h.endsWith(suffix)) return false;
+    const prefix = h.slice(0, h.length - suffix.length);
+    return prefix.length > 0 && !prefix.includes(".");
+  });
+}
+
 export function classifySsl(opts: {
   daysRemaining: number | null;
   valid?: boolean;

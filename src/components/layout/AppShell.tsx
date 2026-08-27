@@ -5,25 +5,19 @@ import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/client";
 import { navStyle } from "@/lib/ui";
+import { EmptyState } from "@/components/ui/Bits";
+import { ShellContext, type ShellData } from "@/components/layout/shell-context";
+import { isViewerRestrictedPath } from "@/lib/ui-copy";
 
-type Shell = {
-  user: { name: string; initial: string; role: string; roleKey: string; email: string };
-  organization: { id: string; name: string; initial: string; plan: string };
-  orgList: { id: string; name: string; initial: string; plan: string; active: boolean }[];
-  unreadCount: number;
-  attnCount: number;
-  isAdmin: boolean;
-  theme: string;
-  roleView: string;
-};
+type Shell = ShellData;
 
 const PAGE_TITLES: Record<string, string> = {
   "/dashboard": "Dashboard",
-  "/attention": "Needs Attention",
+  "/attention": "Problems",
   "/notifications": "Notifications",
   "/websites": "Websites",
   "/security": "Security Center",
-  "/renewals": "Renewals & Expirations",
+  "/renewals": "Expiration Center",
   "/centers": "Monitoring Centers",
   "/incidents": "Incident Center",
   "/reports": "Reports",
@@ -35,6 +29,15 @@ const PAGE_TITLES: Record<string, string> = {
   "/settings": "Settings",
   "/billing": "Billing & Plan",
 };
+
+function pageTourKey(path: string) {
+  if (TOUR_PAGES[path]) return TOUR_PAGES[path];
+  if (path.startsWith("/websites/") && path !== "/websites/new") return "website";
+  if (path.startsWith("/problems/")) return "problem";
+  return undefined;
+}
+
+type TourSpot = { top: number; left: number; width: number; height: number; tipTop: number; tipLeft: number; tipW: number };
 
 const TOUR_PAGES: Record<string, string> = {
   "/dashboard": "dashboard",
@@ -68,6 +71,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [tourSeen, setTourSeen] = useState<Record<string, number>>({});
   const [tourPrompt, setTourPrompt] = useState<string | null>(null);
   const [tour, setTour] = useState<{ page: string; step: number } | null>(null);
+  const [spot, setSpot] = useState<TourSpot | null>(null);
 
   const load = useCallback(async () => {
     const r = await api<{ data: Shell }>("/api/v1/bootstrap");
@@ -75,6 +79,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     setTheme(r.data.theme);
     setRoleView(r.data.roleView);
   }, []);
+
+  const isAdmin = shell?.isAdmin && roleView === "admin";
+  const viewerBlocked = Boolean(shell && !shell.isAdmin && isViewerRestrictedPath(path));
 
   useEffect(() => {
     load().catch(() => router.push("/login"));
@@ -84,29 +91,45 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, [load, router]);
 
   useEffect(() => {
-    const page = TOUR_PAGES[path];
+    const page = pageTourKey(path);
+    if (viewerBlocked) {
+      setTourPrompt(null);
+      setTour(null);
+      return;
+    }
     if (page && !tourSeen[page]) setTourPrompt(page);
     else setTourPrompt(null);
-  }, [path, tourSeen]);
+  }, [path, tourSeen, viewerBlocked]);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && (e.key === "k" || e.key === "K")) {
         e.preventDefault();
         setPaletteOpen((o) => !o);
-      } else if (e.key === "Escape") {
-        setPaletteOpen(false);
-        setNavOpen(false);
-        setOrgMenu(false);
-      }
+        } else if (e.key === "Escape") {
+          setPaletteOpen(false);
+          setNavOpen(false);
+          setOrgMenu(false);
+          setTour(null);
+          setTourPrompt(null);
+        }
     }
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
-  const isAdmin = shell?.isAdmin && roleView === "admin";
   const pageTitle = PAGE_TITLES[path] || (path.startsWith("/websites/") ? "Website" : "Web Solution");
-  const hasTour = Boolean(TOUR_PAGES[path]);
+  const hasTour = Boolean(pageTourKey(path)) && !viewerBlocked;
+  const shellValue = useMemo(
+    () =>
+      shell
+        ? {
+            ...shell,
+            setUnreadCount: (n: number) => setShell((s) => (s ? { ...s, unreadCount: n } : s)),
+          }
+        : null,
+    [shell],
+  );
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -132,27 +155,57 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   async function setRole(view: string) {
-    setRoleView(view);
     await api("/api/v1/profile", { method: "PATCH", body: JSON.stringify({ roleView: view }) });
-    router.push("/dashboard");
+    window.location.assign("/dashboard");
   }
 
-  const tourDefs = useMemo(() => TOURS, []);
+  const tourDefs = useMemo(() => {
+    if (shell && (!shell.canCreateWebsite || shell.roleView !== "admin")) {
+      return { ...TOURS, websites: TOURS.websites.filter((s) => s.sel !== "websites-add") };
+    }
+    return TOURS;
+  }, [shell]);
   const tourCard = tour && tourDefs[tour.page] ? tourDefs[tour.page][tour.step] : null;
 
   useEffect(() => {
-    document.querySelectorAll("[data-tour]").forEach((el) => {
-      (el as HTMLElement).style.outline = "";
-      (el as HTMLElement).style.outlineOffset = "";
-    });
-    if (tour && tourCard?.sel) {
-      const el = document.querySelector(`[data-tour="${tourCard.sel}"]`) as HTMLElement | null;
-      if (el) {
-        el.style.outline = "3px solid var(--accent)";
-        el.style.outlineOffset = "4px";
-        el.scrollIntoView({ behavior: "smooth", block: "center" });
-      }
+    if (!tour || !tourCard?.sel) {
+      setSpot(null);
+      return;
     }
+    let cancelled = false;
+    function place() {
+      const el = document.querySelector(`[data-tour="${tourCard!.sel}"]`) as HTMLElement | null;
+      if (!el) {
+        if (!cancelled) setSpot(null);
+        return;
+      }
+      el.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+      const r = el.getBoundingClientRect();
+      const pad = 8;
+      const top = Math.max(8, r.top - pad);
+      const left = Math.max(8, r.left - pad);
+      const width = Math.min(window.innerWidth - left - 8, r.width + pad * 2);
+      const height = r.height + pad * 2;
+      const tipW = Math.min(400, window.innerWidth - 32);
+      const tipH = 220;
+      let tipLeft = Math.min(Math.max(16, r.left), window.innerWidth - tipW - 16);
+      let tipTop = top + height + 14;
+      if (tipTop + tipH > window.innerHeight - 12) {
+        tipTop = Math.max(12, top - tipH - 14);
+      }
+      tipTop = Math.min(Math.max(12, tipTop), Math.max(12, window.innerHeight - tipH - 12));
+      tipLeft = Math.min(Math.max(16, tipLeft), Math.max(16, window.innerWidth - tipW - 16));
+      if (!cancelled) setSpot({ top, left, width, height, tipTop, tipLeft, tipW });
+    }
+    const t = window.setTimeout(place, 120);
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
   }, [tour, tourCard]);
 
   async function markTour(page: string) {
@@ -184,15 +237,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const commands = [
     { glyph: "◱", label: "Go to Dashboard", hint: "Overview", href: "/dashboard", c: "info" },
-    { glyph: "!", label: "View critical problems", hint: "Needs Attention", href: "/attention", c: "crit" },
+    { glyph: "!", label: "View critical problems", hint: "Problems", href: "/attention", c: "crit" },
     { glyph: "≡", label: "All websites", hint: "Inventory", href: "/websites", c: "info" },
-    { glyph: "⛨", label: "Security Center", hint: "Monitoring", href: "/security", c: "crit" },
+    { glyph: "⛨", label: "Security Center", hint: "Monitoring", href: "/security", c: "crit", admin: true },
     { glyph: "🔒", label: "SSL Center", hint: "Monitoring", href: "/centers", c: "ok" },
+    { glyph: "🗓", label: "Expiration Center", hint: "Domain · Hosting · SSL", href: "/renewals", c: "warn" },
     { glyph: "△", label: "Incident Center", hint: "Incidents", href: "/incidents", c: "imp" },
-    { glyph: "＋", label: "Add a website", hint: "Wizard", href: "/websites/new", c: "ok" },
-  ];
+    { glyph: "＋", label: "Add a website", hint: "Wizard", href: "/websites/new", c: "ok", admin: true },
+  ].filter((c) => !("admin" in c && c.admin) || isAdmin);
 
   return (
+    <ShellContext.Provider value={shellValue}>
     <div id="app" data-theme={theme} style={{ minHeight: "100vh", background: "var(--bg)", color: "var(--text)", fontSize: 15, lineHeight: 1.5 }}>
       <div id="scrim" data-open={navOpen ? "true" : "false"} onClick={() => setNavOpen(false)} style={{ position: "fixed", inset: 0, background: "rgba(8,10,14,.5)", zIndex: 55 }} />
 
@@ -209,7 +264,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <span style={{ width: 32, height: 32, borderRadius: 10, background: "var(--accent-soft)", color: "var(--accent)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 17 }}>🧭</span>
             <div style={{ fontWeight: 800, fontSize: 15 }}>Take a quick tour of this page?</div>
           </div>
-          <p style={{ margin: "0 0 14px", fontSize: 13, color: "var(--muted)" }}>A 20-second walkthrough of what everything means. You can replay it anytime from the ? in the top bar.</p>
+          <p style={{ margin: "0 0 14px", fontSize: 13, color: "var(--muted)" }}>Each step points at a real control and tells you what to click. Replay anytime from the ? in the top bar.</p>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
             <button onClick={() => { setTour({ page: tourPrompt, step: 0 }); setTourPrompt(null); }} style={{ flex: 1, padding: 10, borderRadius: 10, border: "none", background: "var(--accent)", color: "#fff", font: "700 13px inherit", cursor: "pointer" }}>Start tour</button>
             <button onClick={() => setTourPrompt(null)} style={{ padding: "10px 12px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--surface)", color: "var(--text)", font: "700 13px inherit", cursor: "pointer" }}>Skip</button>
@@ -220,8 +275,42 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       {tour && tourCard && (
         <>
-          <div style={{ position: "fixed", inset: 0, zIndex: 78, background: "rgba(8,10,14,.35)" }} onClick={() => { markTour(tour.page); setTour(null); }} />
-          <div style={{ position: "fixed", left: "50%", bottom: 28, transform: "translateX(-50%)", zIndex: 82, width: 400, maxWidth: "calc(100vw - 32px)", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 16, boxShadow: "0 24px 60px rgba(0,0,0,.35)", padding: 20, animation: "fadeUp .2s ease" }}>
+          <div style={{ position: "fixed", inset: 0, zIndex: 78, background: spot ? "transparent" : "rgba(8,10,14,.45)" }} onClick={() => { markTour(tour.page); setTour(null); }}>
+            {spot && (
+              <div
+                style={{
+                  position: "absolute",
+                  top: spot.top,
+                  left: spot.left,
+                  width: spot.width,
+                  height: spot.height,
+                  borderRadius: 14,
+                  boxShadow: "0 0 0 9999px rgba(8,10,14,.58)",
+                  outline: "3px solid var(--accent)",
+                  pointerEvents: "none",
+                }}
+              />
+            )}
+          </div>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: "fixed",
+              left: spot ? spot.tipLeft : "50%",
+              top: spot ? spot.tipTop : undefined,
+              bottom: spot ? undefined : 28,
+              transform: spot ? undefined : "translateX(-50%)",
+              zIndex: 82,
+              width: spot ? spot.tipW : 400,
+              maxWidth: "calc(100vw - 32px)",
+              background: "var(--surface)",
+              border: "1px solid var(--border)",
+              borderRadius: 16,
+              boxShadow: "0 24px 60px rgba(0,0,0,.35)",
+              padding: 20,
+              animation: "fadeUp .2s ease",
+            }}
+          >
             <div style={{ fontSize: 12, fontWeight: 800, color: "var(--accent)", letterSpacing: ".03em", marginBottom: 4 }}>Step {tour.step + 1} of {tourDefs[tour.page].length}</div>
             <div style={{ fontSize: 18, fontWeight: 800, letterSpacing: "-.01em", marginBottom: 4 }}>{tourCard.title}</div>
             <p style={{ margin: "0 0 16px", fontSize: 14, color: "var(--muted)" }}>{tourCard.body}</p>
@@ -311,22 +400,32 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             )}
           </div>
 
-          {shell.isAdmin && (
-            <div style={{ display: "flex", background: "var(--surface-2)", borderRadius: 12, padding: 4, marginBottom: 10 }}>
-              <button onClick={() => setRole("admin")} style={{ flex: 1, padding: 7, borderRadius: 9, border: "none", cursor: "pointer", font: "700 13px inherit", background: roleView === "admin" ? "var(--surface)" : "transparent", color: roleView === "admin" ? "var(--text)" : "var(--muted)", boxShadow: roleView === "admin" ? "var(--shadow)" : "none" }}>Admin view</button>
-              <button onClick={() => setRole("client")} style={{ flex: 1, padding: 7, borderRadius: 9, border: "none", cursor: "pointer", font: "700 13px inherit", background: roleView !== "admin" ? "var(--surface)" : "transparent", color: roleView !== "admin" ? "var(--text)" : "var(--muted)", boxShadow: roleView !== "admin" ? "var(--shadow)" : "none" }}>Client view</button>
+          {shell.isAdmin && roleView === "admin" && (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 10px", marginBottom: 10, border: "1px solid var(--border)", borderRadius: 12, background: "var(--surface-2)" }}>
+              <span style={{ width: 8, height: 8, borderRadius: "50%", background: "var(--accent)", flexShrink: 0 }} />
+              <span style={{ flex: 1, minWidth: 0 }}>
+                <span style={{ display: "block", fontSize: 12, fontWeight: 800 }}>Super Admin</span>
+                <span style={{ display: "block", fontSize: 11, color: "var(--muted)" }}>Full platform access</span>
+              </span>
+              <button onClick={() => setRole("client")} title="Preview a client's dashboard" style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--surface)", color: "var(--text)", font: "700 11px inherit", cursor: "pointer", whiteSpace: "nowrap" }}>View as client</button>
+            </div>
+          )}
+          {shell.isAdmin && roleView !== "admin" && (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 10px", marginBottom: 10, border: "1px solid var(--accent)", borderRadius: 12, background: "var(--accent-soft)" }}>
+              <span style={{ flex: 1, minWidth: 0, fontSize: 12, fontWeight: 800, color: "var(--accent)" }}>Previewing client view</span>
+              <button onClick={() => setRole("admin")} style={{ padding: "6px 10px", borderRadius: 8, border: "none", background: "var(--accent)", color: "#fff", font: "700 11px inherit", cursor: "pointer" }}>Exit</button>
             </div>
           )}
 
           <div style={{ fontSize: 11, fontWeight: 800, color: "var(--muted)", letterSpacing: ".07em", padding: "6px 10px 3px" }}>OVERVIEW</div>
           <NavBtn href="/dashboard" id="dashboard" label={isAdmin ? "Dashboard" : "Overview"} icon={<IconDash />} />
-          <NavBtn href="/attention" id="attention" label="Needs Attention" badge={shell.attnCount || undefined} icon={<IconWarn />} />
+          <NavBtn href="/attention" id="attention" label="Problems" badge={shell.attnCount || undefined} icon={<IconWarn />} />
           <NavBtn href="/notifications" id="notifications" label="Notifications" icon={<IconBell />} />
 
           <div style={{ fontSize: 11, fontWeight: 800, color: "var(--muted)", letterSpacing: ".07em", padding: "12px 10px 3px" }}>MONITORING</div>
           <NavBtn href="/websites" id="websites" label={isAdmin ? "Websites" : "My Websites"} icon={<IconList />} />
-          <NavBtn href="/security" id="security" label="Security Center" icon={<IconShield />} />
-          <NavBtn href="/renewals" id="renewals" label="Renewals" icon={<IconCal />} />
+          {isAdmin && <NavBtn href="/security" id="security" label="Security Center" icon={<IconShield />} />}
+          <NavBtn href="/renewals" id="renewals" label="Expirations" icon={<IconCal />} />
           <NavBtn href="/centers" id="centers" label="Monitoring Centers" icon={<IconTarget />} />
           <NavBtn href="/incidents" id="incidents" label="Incidents" icon={<IconInc />} />
 
@@ -373,55 +472,109 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               Search <span style={{ border: "1px solid var(--border)", borderRadius: 6, padding: "1px 6px", fontSize: 11, fontWeight: 700 }}>⌘K</span>
             </button>
             {hasTour && (
-              <button onClick={() => { const p = TOUR_PAGES[path]; if (p) setTour({ page: p, step: 0 }); }} title="Take a tour of this page" style={{ width: 40, height: 40, borderRadius: 11, border: "1px solid var(--border)", background: "transparent", color: "var(--text)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 17, fontWeight: 800 }}>?</button>
+              <button onClick={() => { const p = pageTourKey(path); if (p) setTour({ page: p, step: 0 }); }} title="Take a tour of this page" style={{ width: 40, height: 40, borderRadius: 11, border: "1px solid var(--border)", background: "transparent", color: "var(--text)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 17, fontWeight: 800 }}>?</button>
             )}
-            <button onClick={() => router.push("/notifications")} title="Notifications" style={{ position: "relative", width: 40, height: 40, borderRadius: 11, border: "1px solid var(--border)", background: "transparent", color: "var(--text)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <button onClick={() => router.push("/notifications")} title={`${shell.unreadCount.toLocaleString()} unread notifications`} style={{ position: "relative", width: 40, height: 40, borderRadius: 11, border: "1px solid var(--border)", background: "transparent", color: "var(--text)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}>
               <svg width="19" height="19" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round"><path d="M5 8a4 4 0 0 1 8 0c0 3.2 1.1 4 1.1 4H3.9S5 11.2 5 8Z" /><path d="M7.4 15a1.6 1.6 0 0 0 3.2 0" /></svg>
-              <span style={{ position: "absolute", top: -4, right: -4, background: "var(--crit)", color: "#fff", fontSize: 10, fontWeight: 800, borderRadius: 20, padding: "1px 5px", border: "2px solid var(--surface)" }}>{shell.unreadCount}</span>
+              {shell.unreadCount > 0 ? (
+                <span style={{ position: "absolute", top: -4, right: -4, background: "var(--crit)", color: "#fff", fontSize: 10, fontWeight: 800, borderRadius: 20, padding: "1px 5px", border: "2px solid var(--surface)", maxWidth: 52, overflow: "hidden", textOverflow: "ellipsis" }}>{shell.unreadCount.toLocaleString()}</span>
+              ) : null}
             </button>
           </header>
           <main id="main" style={{ flex: 1, padding: 26, overflow: "auto" }}>
-            {children}
+            {viewerBlocked ? (
+              <EmptyState
+                title="Access restricted"
+                body="This page is not available for your role. Website health, expirations and notifications remain available from the sidebar."
+              />
+            ) : (
+              children
+            )}
           </main>
         </div>
       </div>
     </div>
+    </ShellContext.Provider>
   );
 }
 
 const TOURS: Record<string, { sel: string; title: string; body: string }[]> = {
   dashboard: [
-    { sel: "dash-summary", title: "Your portfolio at a glance", body: "A plain-language summary of how all your websites are doing, generated from live monitoring." },
-    { sel: "dash-attention", title: "What needs you first", body: "The most urgent problems across every site, sorted by severity. Red items first." },
-    { sel: "dash-renewals", title: "Renewals & expirations", body: "Domains, SSL and hosting that are expiring soon — so nothing lapses by surprise." },
-    { sel: "dash-security", title: "Security at a glance", body: "New admins, suspicious logins, file changes and malware signals across your sites." },
-    { sel: "dash-score", title: "Portfolio health score", body: "One number combining availability, security, SSL, domains and more. Trend shows week-over-week." },
+    { sel: "dash-summary", title: "Start here", body: "This sentence tells you how many sites are healthy vs need work. If a site is missing, add it from Websites." },
+    { sel: "dash-stats", title: "These numbers are clickable", body: "Click Total Websites, Healthy, Attention or Critical to open that list. Attention and Critical are the ones that need you." },
+    { sel: "dash-scan", title: "Scan now", body: "Click this to re-check every site immediately. Auto-scan already runs every minute — use Scan now when you just installed the plugin or changed hosting." },
+    { sel: "dash-attention-cats", title: "Requires Attention", body: "Only categories with a real count appear. Click Websites Down, Malware, Brute-force, Suspicious Login, File Changes, New Users or an expiry type to jump to the right page." },
+    { sel: "dash-renewals", title: "Expiration Center", body: "Domain, Hosting and SSL stay separate. Each card shows the soonest date and how many are critical or soon. Click a labeled row or View all to open the Expiration Center." },
+    { sel: "dash-security", title: "Security Center", body: "Click a row to open that Security tab — new admins, new users, logins, file changes or malware. Counts are live incidents, not decoration." },
+    { sel: "dash-attention", title: "Affected websites", body: "The hostname is the domain. Click WP Admin to log into WordPress. Click View Problem to see what is wrong and what to do." },
+    { sel: "dash-score", title: "Portfolio score", body: "One 0–100 score for all sites. Click a colored row in Health distribution on the right to jump to Websites." },
   ],
   security: [
-    { sel: "sec-score", title: "Security score", body: "How secure your portfolio is right now. Critical incidents pull it down sharply." },
-    { sel: "sec-tabs", title: "Security areas", body: "Switch between login activity, users, file integrity and malware findings." },
-    { sel: "sec-body", title: "Evidence & actions", body: "Each event shows what happened, when, and a recommended action — no fake auto-fixes." },
+    { sel: "sec-score", title: "Security score", body: "This number drops when there are critical login, file or malware incidents. It is not a marketing badge — it reflects open problems." },
+    { sel: "sec-tabs", title: "Switch areas", body: "Click Overview, Logins, Users, Files or Malware. Each tab is a different check. Use these when a site looks compromised." },
+    { sel: "sec-body", title: "Evidence and actions", body: "Each event shows what happened and when. Review or ignore a file change here — the app does not silently auto-fix production sites." },
   ],
   renewals: [
-    { sel: "ren-filter", title: "Time window", body: "Focus on what expires in the next 7, 30, 60 or 90 days." },
-    { sel: "ren-table", title: "Everything that expires", body: "Domains, SSL and hosting together. The Source badge tells you if a date is verified via API or entered manually." },
+    { sel: "ren-filter", title: "Three separate groups", body: "Domain, Hosting and SSL are never mixed into one generic card. Each summary shows Critical, Attention and Healthy counts from real expiry dates." },
+    { sel: "ren-table", title: "Every expiry, labeled", body: "Each table is one type. Source shows Hostinger API, RDAP or Manual. Click View to open that website." },
   ],
-  attention: [{ sel: "attention-top", title: "What needs you first", body: "Every problem across your sites, sorted by urgency — red first, then orange and yellow." }],
+  attention: [
+    { sel: "attention-top", title: "Requires Attention", body: "Problems are grouped by type. Only categories with a real count appear. Click a category to jump to websites, security or expirations." },
+    { sel: "attention-list", title: "Affected websites", body: "The hostname is the domain. WP Admin logs into WordPress. View Problem opens the issue with the recommended next step." },
+  ],
   websites: [
-    { sel: "websites-top", title: "Your websites", body: "Every site you monitor, each with its health score and key checks at a glance." },
-    { sel: "websites-main", title: "Filter & open", body: "Use the filters to focus on healthy, needs-attention or critical sites, then open any card for detail." },
+    { sel: "websites-add", title: "Add a website", body: "Click Add Website to start the 8-step wizard. A site only appears in this list after the WordPress plugin handshake succeeds." },
+    { sel: "websites-filters", title: "Filter, search, Cards or Table", body: "Use All / Healthy / Attention / Critical. Search by domain. Switch Cards and Table — Table shows Security, Uptime, Domain, Hosting, SSL, Backup and SMTP for many sites." },
+    { sel: "websites-main", title: "Each site is actionable", body: "The hostname is on top. Domain, Hosting and SSL days are real. WP Admin opens WordPress. View Problem only shows when there is an issue. Delete removes the site from monitoring." },
   ],
-  centers: [{ sel: "centers-top", title: "Monitoring centers", body: "A focused view per area — SSL, domain, performance, SEO and email — across every site." }],
-  incidents: [{ sel: "incidents-top", title: "Incident center", body: "Every problem tracked from detection to resolution, each with a unique incident ID." }],
-  integrations: [{ sel: "integrations-top", title: "Integrations", body: "Connect the services that feed monitoring — Google, Cloudflare, SMTP and more. Secrets stay encrypted." }],
-  notifications: [{ sel: "notifications-top", title: "Notification center", body: "Everything that happened across your websites, grouped by type." }],
-  reports: [{ sel: "reports-top", title: "Reports", body: "Plain-language reports you can hand to clients or your team." }],
-  settings: [{ sel: "settings-top", title: "Settings", body: "Control exactly when and how you get notified." }],
-  connect: [{ sel: "connect-top", title: "Add a website", body: "An eight-step wizard connects a site securely — no passwords are ever stored." }],
-  emails: [{ sel: "emails-top", title: "Email alerts", body: "Simple, human-friendly emails sent automatically — deduplicated so you are never spammed." }],
-  account: [{ sel: "account-top", title: "Your account", body: "Your personal profile — photo, name, bio and contact details." }],
-  team: [{ sel: "team-top", title: "Your team", body: "Everyone in this workspace, their role and status. Invite members and manage access here." }],
-  billing: [{ sel: "billing-top", title: "Billing & plan", body: "Your subscription, usage limits, available plans and past invoices — all in one place." }],
+  centers: [
+    { sel: "centers-top", title: "One area at a time", body: "Open SSL, Domain, Performance, SEO or Email to see that check across every site. Use this when you want all SSL dates, not a mix of problems." },
+  ],
+  incidents: [
+    { sel: "incidents-top", title: "Tracked problems", body: "Every detected issue gets an incident ID here. Open a row to see what it means, when it started, and Acknowledge or Mark as resolved." },
+  ],
+  integrations: [
+    { sel: "integrations-top", title: "Connect providers", body: "WordPress Agent is not a fake Connect button — click Add website and finish the plugin wizard. Hosting provider is where you paste the Hostinger API token so Domain and Hosting dates stay live." },
+    { sel: "integrations-grid", title: "Save then Test", body: "Paste a token, click Connect, then Test. Connected only after a real API or SMTP check succeeds. Secrets stay encrypted and are never shown back." },
+  ],
+  notifications: [
+    { sel: "notifications-top", title: "What happened", body: "Alerts from scans land here. Open an item to jump to the website or incident. Unread count is the red badge in the top bar." },
+  ],
+  reports: [
+    { sel: "reports-top", title: "Client-ready reports", body: "Generate a plain-language report for a client or your team. It uses live monitoring data, not a template with fake scores." },
+  ],
+  settings: [
+    { sel: "settings-top", title: "When you get notified", body: "Turn email alerts on or off by severity. This does not pause monitoring — it only changes who gets emailed." },
+  ],
+  connect: [
+    { sel: "connect-top", title: "Follow these 8 steps", body: "The highlighted step is where you are. Do them in order. You can go Back, but skipping plugin install means the site will not appear in Websites." },
+    { sel: "connect-body", title: "What each step asks you to do", body: "Step 2: paste the live HTTPS URL. Step 3: download the plugin zip and install it in WordPress. Step 4: copy Site ID, token and ingest URL into Settings → Web Solution. Step 5: click Test Connection. Step 6: first scan. Then finish." },
+  ],
+  emails: [
+    { sel: "emails-top", title: "Alert emails", body: "One email per incident, plus a recovery notice when it is fixed. Use Settings to choose which severities go out." },
+  ],
+  account: [
+    { sel: "account-top", title: "Your profile", body: "Change your name, photo and contact details here. Workspace name and plan are under Billing. Sign out is the power icon in the sidebar." },
+  ],
+  team: [
+    { sel: "team-top", title: "Invite and roles", body: "Invite people to this workspace and set Admin vs member. Only admins can change integrations and billing." },
+  ],
+  billing: [
+    { sel: "billing-top", title: "Plan and invoices", body: "See the current plan, usage limits and invoices. Changing plan here is for this workspace only." },
+  ],
+  website: [
+    { sel: "det-wp", title: "Open WordPress", body: "Click WP Admin to log into this site as an administrator. The plugin must be connected. Open site visits the public URL instead." },
+    { sel: "det-expiry", title: "Domain + Hosting + SSL", body: "Three separate dates for this site. Domain is the registration. Hosting is the Hostinger (or other) plan. SSL is the TLS certificate. They can expire on different days." },
+    { sel: "det-score", title: "This site’s score", body: "0–100 for this website only. The dashboard portfolio score is the average of connected sites." },
+    { sel: "det-cats", title: "What was checked", body: "Each card is one check (HTTP, SSL, Domain, agent, and so on). Red or orange needs action. Gray means that check is not configured yet." },
+  ],
+  problem: [
+    { sel: "problem-top", title: "The issue", body: "This is the problem title and severity. The hostname above it is the domain that has the issue. The code chip is the detected signal, not a marketing label." },
+    { sel: "problem-why", title: "Why is this happening?", body: "Plain-language cause from the monitoring engine. Full logs stay collapsed under Technical details." },
+    { sel: "problem-meaning", title: "What it means", body: "Plain language of the failed check — not a raw error code. Use When did it start to see how long it has been open." },
+    { sel: "problem-action", title: "What you should do", body: "The recommended next step and who usually handles it (you, a developer, or the host). The app does not silently auto-repair production sites." },
+    { sel: "problem-status", title: "Close the loop", body: "Click Acknowledge when you have seen it. Click Mark as resolved when the fix is live. Then re-scan from the dashboard if you want confirmation now." },
+  ],
 };
 
 function Ico({ d }: { d: React.ReactNode }) {

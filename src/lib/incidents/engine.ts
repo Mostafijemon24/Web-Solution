@@ -77,21 +77,44 @@ export async function openOrUpdateIncident(opts: {
   }
 
   const count = await prisma.incident.count({ where: { organizationId: opts.organizationId } });
-  const incident = await prisma.incident.create({
-    data: {
-      publicId: nextPublicId(count + 1),
-      organizationId: opts.organizationId,
-      websiteId: opts.websiteId,
-      problemId: opts.problemId,
-      category: opts.category,
-      title: opts.title,
-      severity: opts.severity,
-      status: IncidentStatus.DETECTED,
-      evidence: opts.evidence,
-      timeline: [{ at: new Date().toISOString(), status: "Detected" }],
-      lastAlertedAt: new Date(),
-    },
-  });
+  let incident = null as Awaited<ReturnType<typeof prisma.incident.create>> | null;
+  let created = false;
+  for (let attempt = 0; attempt < 6 && !incident; attempt++) {
+    const publicId =
+      attempt === 0 ? nextPublicId(count + 1) : `INC-${1040 + count + 1}-${Date.now().toString(36).toUpperCase()}-${attempt}`;
+    try {
+      incident = await prisma.incident.create({
+        data: {
+          publicId,
+          organizationId: opts.organizationId,
+          websiteId: opts.websiteId,
+          problemId: opts.problemId,
+          category: opts.category,
+          title: opts.title,
+          severity: opts.severity,
+          status: IncidentStatus.DETECTED,
+          evidence: opts.evidence,
+          timeline: [{ at: new Date().toISOString(), status: "Detected" }],
+          lastAlertedAt: new Date(),
+        },
+      });
+      created = true;
+    } catch (err) {
+      if (!(err instanceof Prisma.PrismaClientKnownRequestError) || err.code !== "P2002") throw err;
+      if (opts.problemId) {
+        const again = await prisma.incident.findFirst({ where: { problemId: opts.problemId }, orderBy: { detectedAt: "desc" } });
+        if (again) {
+          incident = again;
+          created = false;
+          break;
+        }
+      }
+      if (attempt < 5) continue;
+      throw err;
+    }
+  }
+  if (!incident) throw new Error("Could not allocate incident id");
+  if (!created) return { incident, created: false };
 
   const site = await prisma.website.findUnique({ where: { id: opts.websiteId } });
   const color =

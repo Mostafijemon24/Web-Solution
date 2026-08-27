@@ -6,6 +6,7 @@ import {
   classifyRedirectChain,
   classifySmtp,
   classifySsl,
+  hostMatchesCertificate,
   dnsRecordsEqual,
   hostingAlertSlot,
   httpErrorKind,
@@ -44,6 +45,12 @@ describe("ssl classification", () => {
     expect(classifySsl({ daysRemaining: 5 }).band).toBe("critical");
     expect(classifySsl({ daysRemaining: 20 }).band).toBe("warning");
     expect(classifySsl({ daysRemaining: 90 }).band).toBe("healthy");
+  });
+  it("accepts wildcard SANs used by preview hosts", () => {
+    expect(hostMatchesCertificate("peru-whale-119042.hostingersite.com", "DNS:*.hostingersite.com", "*.hostingersite.com")).toBe(true);
+    expect(hostMatchesCertificate("a.b.hostingersite.com", "DNS:*.hostingersite.com")).toBe(false);
+    expect(hostMatchesCertificate("example.com", "DNS:www.example.com", "www.example.com")).toBe(false);
+    expect(hostMatchesCertificate("www.example.com", "DNS:www.example.com, DNS:example.com")).toBe(true);
   });
 });
 
@@ -140,6 +147,8 @@ describe("status honesty", () => {
     expect(agentDisplay({ status: "NEVER_CONNECTED" }).label).toBe("Not Connected");
     expect(agentDisplay({ status: "CONNECTED" }).label).toBe("Not Connected");
     expect(agentDisplay({ status: "CONNECTED", lastHeartbeatAt: new Date() }).label).toBe("Connected");
+    expect(agentDisplay({ status: "STALE", lastHeartbeatAt: new Date(Date.now() - 20 * 60 * 1000) }).label).toBe("No Recent Heartbeat");
+    expect(agentDisplay({ status: "CONNECTED", handshakeAt: new Date(), lastHeartbeatAt: new Date(Date.now() - 20 * 60 * 1000) }).label).toBe("No Recent Heartbeat");
   });
 });
 

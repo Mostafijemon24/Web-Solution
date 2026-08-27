@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/db";
 import { withTenant } from "@/lib/http";
+import { can, assertCan } from "@/lib/rbac";
 import { PLAN_CATALOG } from "@/lib/billing/provider";
-import { assertCan } from "@/lib/rbac";
 
 export async function GET() {
   return withTenant(async (tenant) => {
@@ -28,6 +28,7 @@ export async function GET() {
           membersLimit: sub?.plan.memberLimit ?? 20,
         },
         catalog: PLAN_CATALOG,
+        canChangePlan: can(tenant, "org", "billing"),
         invoices: invoices.map((i) => ({
           date: i.issuedAt.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }),
           amount: `$${(i.amountCents / 100).toFixed(2)}`,

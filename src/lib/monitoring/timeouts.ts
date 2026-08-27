@@ -4,7 +4,7 @@ export const PROVIDER_TIMEOUT_MS = {
   dns: 5_000,
   rdap: 8_000,
   smtp: 6_000,
-  pagespeed: 20_000,
+  pagespeed: 60_000,
   hostinger: 15_000,
 } as const;
 

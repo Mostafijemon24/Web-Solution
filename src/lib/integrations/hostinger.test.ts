@@ -21,6 +21,7 @@ import {
   matchHostingWebsite,
   matchPortfolioDomain,
   pickHostingSubscription,
+  hostingUiState,
 } from "@/lib/integrations/hostinger-map";
 
 describe("Hostinger HTTP mapping", () => {
@@ -106,6 +107,23 @@ describe("API failure keeps last known date", () => {
     expect(keepExpiresAtOnFailure({ apiOk: false, incoming: null, previous: known })?.toISOString()).toBe(known.toISOString());
     expect(keepLastKnownExpiresAt({ apiOk: false, incoming: null, previousExpiresAt: known, previousLastKnown: known })).toEqual(known);
     expect(keepExpiresAtOnFailure({ apiOk: true, incoming: null, previous: known })?.toISOString()).toBe(known.toISOString());
+  });
+});
+
+describe("hosting presentation labels", () => {
+  it("maps UNMAPPED to Needs Mapping without inventing an expiry date", () => {
+    expect(hostingUiState({ status: "UNMAPPED" })).toEqual({ label: "Needs Mapping", k: "warn", dated: false });
+    expect(hostingUiState({ status: "NOT_CONFIGURED" })).toEqual({ label: "Not Configured", k: "gray", dated: false });
+    expect(hostingUiState({ status: "AUTH_REQUIRED" })).toEqual({ label: "Auth Required", k: "gray", dated: false });
+    expect(hostingUiState({ status: "PROVIDER_ERROR" })).toEqual({ label: "Provider Error", k: "gray", dated: false });
+    expect(hostingUiState({ status: "FORBIDDEN" })).toEqual({ label: "Forbidden", k: "gray", dated: false });
+    expect(hostingUiState({ status: "RATE_LIMITED" })).toEqual({ label: "Rate Limited", k: "gray", dated: false });
+    expect(hostingUiState({ status: "PROVIDER_TIMEOUT" })).toEqual({ label: "Provider Timeout", k: "gray", dated: false });
+    expect(hostingUiState({ status: "UNKNOWN" })).toEqual({ label: "Unknown", k: "gray", dated: false });
+    expect(hostingUiState(null)).toEqual({ label: "Not Configured", k: "gray", dated: false });
+    const dated = hostingUiState({ status: "CONNECTED", expiresAt: new Date("2026-10-01T00:00:00Z") });
+    expect(dated).toEqual({ label: "dated", k: "ok", dated: true });
+    expect(hostingUiState({ status: "CONNECTED", expiresAt: new Date("2026-10-01T00:00:00Z"), lastError: "TIMEOUT" }).dated).toBe(true);
   });
 });
 

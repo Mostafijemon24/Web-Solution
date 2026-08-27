@@ -40,7 +40,8 @@ export async function GET(req: NextRequest) {
       metrics: [
         { value: dash.portScore, label: "Avg Score", k: "ok" },
         { value: dash.counts.healthy, label: "Healthy", k: "ok" },
-        { value: dash.counts.attention + dash.counts.critical, label: "Need Attention", k: "warn" },
+        { value: dash.counts.attention, label: "Attention", k: "warn" },
+        { value: dash.counts.critical, label: "Critical", k: "crit" },
       ],
       issues: dash.sites.filter((s) => s.hasProblem).map((s) => ({ text: `${s.name} — ${s.message}`, tag: s.statusLabel, k: s.k })),
     };
@@ -79,9 +80,9 @@ export async function GET(req: NextRequest) {
         : sites.find((s) => s.performance?.lastCheckedAt)?.performance?.lastCheckedAt
           ? timeAgo(sites.find((s) => s.performance?.lastCheckedAt)!.performance!.lastCheckedAt!)
           : "Never",
-      coverage: pagespeedConfigured() ? `${sites.filter((s) => s.performance?.psiPerformance != null).length} PSI scans` : `${sites.filter((s) => s.performance?.ttfbMs != null).length} HTTP timings`,
+      coverage: pagespeedConfigured() ? `${sites.filter((s) => s.performance?.source === "pagespeed" && s.performance?.psiPerformance != null).length} PSI scans` : `${sites.filter((s) => s.performance?.ttfbMs != null).length} HTTP timings`,
       limitations: pagespeedConfigured() ? "PSI is scheduled, not per-heartbeat." : "This is not Core Web Vitals until a PageSpeed API key is set.",
-      metrics: sites[0]?.performance?.psiPerformance != null
+      metrics: sites[0]?.performance?.source === "pagespeed" && sites[0]?.performance?.psiPerformance != null
         ? [{ value: sites[0].performance.psiPerformance, label: "PSI", k: "ok" }]
         : [{ value: sites[0]?.performance?.ttfbMs ?? "—", label: "HTTP ms", k: "ok" }],
       issues: [],

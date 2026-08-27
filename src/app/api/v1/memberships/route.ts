@@ -11,7 +11,7 @@ export async function GET() {
     assertCan(tenant, "team", "view");
     const members = await prisma.membership.findMany({
       where: { organizationId: tenant.organization.id },
-      include: { user: true },
+      include: { user: { select: { name: true, email: true } } },
       orderBy: { createdAt: "asc" },
     });
     const invites = await prisma.invitation.findMany({

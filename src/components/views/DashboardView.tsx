@@ -4,7 +4,9 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api } from "@/lib/client";
 import { Gauge, StatCard } from "@/components/ui/Bits";
-import { chip, kColor, kSoft, seg } from "@/lib/ui";
+import { WpAdminButton } from "@/components/ui/WpAdminButton";
+import { kColor, kSoft, seg } from "@/lib/ui";
+import { portfolioSummary } from "@/lib/ui-copy";
 
 type Dash = {
   today: string;
@@ -12,17 +14,25 @@ type Dash = {
   portScore: number;
   portPrev: number;
   portBand: { label: string; k: string };
+  roleView?: string;
   sites: Site[];
-  expiryCards: ExpiryPair[];
-  dashRenewals: Ren[];
+  expirySerial: ExpiryRow[];
+  expCenter?: ExpGroup[];
+  attnCategories?: AttnCat[];
+  attnCritCount?: number;
   recent: { title: string; site: string; time: string; k: string; glyph: string }[];
   secStats: { label: string; value: number; tab: string; k: string }[];
   problemTrends: { label: string; count: number; color: string }[];
 };
 
+type AttnCat = { glyph: string; label: string; count: number; k: string; href: string };
+type ExpGroup = { type: string; glyph: string; headK: string; count: number; crit: number; warn: number; ok: number; soonest: string; soonestK: string };
+
 type Site = {
   id: string;
   name: string;
+  url?: string;
+  host?: string;
   client: string;
   initial: string;
   status: string;
@@ -41,48 +51,17 @@ type Site = {
   agentConnected?: boolean;
 };
 
-type ExpiryPair = {
+type ExpiryRow = {
   websiteId: string;
-  websiteName: string;
-  domain: {
-    title: string;
-    name: string;
-    expiresAt: string | null;
-    daysLabel: string;
-    registrar: string;
-    source: string;
-    lastChecked: string;
-    lastVerified: string;
-    lastError: string | null;
-    discrepancy: boolean;
-    renewalExpiresAt: string | null;
-    k: string;
-  };
-  hosting: {
-    title: string;
-    provider: string;
-    plan: string | null;
-    expiresAt: string | null;
-    daysLabel: string;
-    source: string;
-    lastChecked: string;
-    lastVerified: string;
-    lastError: string | null;
-    k: string;
-  };
-};
-
-type Ren = {
-  websiteId: string;
+  host: string;
   site: string;
-  type: string;
+  kind: "Domain" | "Hosting" | "SSL";
+  extra: string;
+  expiresAt: string | null;
+  days: number | null;
   daysLabel: string;
-  provider: string;
   source: string;
-  sourceKey?: string;
-  verified?: boolean;
   k: string;
-  glyph: string;
 };
 
 export function DashboardView() {
@@ -107,19 +86,66 @@ export function DashboardView() {
   if (error) return <div style={{ color: "var(--crit)", fontWeight: 700 }}>{error}</div>;
   if (!data) return <div style={{ color: "var(--muted)", fontWeight: 700 }}>Loading dashboard…</div>;
 
+  if (data.roleView === "client") {
+    const clientStats = [
+      { label: "My Websites", value: data.counts.total, color: "var(--accent)", hint: "Connected sites" },
+      { label: "Healthy", value: data.counts.healthy, color: "var(--ok)", hint: "Working normally" },
+      { label: "Attention", value: data.counts.attention, color: "var(--warn)", hint: "Look soon" },
+      { label: "Critical", value: data.counts.critical, color: "var(--crit)", hint: "Review now" },
+    ];
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 22, animation: "fadeUp .4s ease" }}>
+        <div>
+          <div style={{ fontSize: 13, fontWeight: 700, color: "var(--muted)" }}>{data.today}</div>
+          <h1 style={{ margin: "5px 0 0", fontSize: 30, fontWeight: 800, letterSpacing: "-.02em" }}>My Websites</h1>
+          <p style={{ margin: "9px 0 0", fontSize: 16, color: "var(--muted)", maxWidth: 600 }}>
+            {portfolioSummary(data.counts)}
+          </p>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%, 196px),1fr))", gap: 14 }}>
+          {clientStats.map((s) => (
+            <div key={s.label} style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 18 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                <span style={{ fontSize: 12, fontWeight: 800, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".05em" }}>{s.label}</span>
+                <span style={{ width: 11, height: 11, borderRadius: "50%", background: s.color }} />
+              </div>
+              <div style={{ fontSize: 40, fontWeight: 800, lineHeight: 1, color: s.color }}>{s.value}</div>
+              <div style={{ fontSize: 13, color: "var(--muted)", marginTop: 6 }}>{s.hint}</div>
+            </div>
+          ))}
+        </div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+          {data.sites.map((c) => (
+            <div key={c.id} style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: "18px 20px", display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
+              <div style={{ width: 44, height: 44, borderRadius: 12, background: "var(--accent-soft)", color: "var(--accent)", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 800, fontSize: 18 }}>{c.initial}</div>
+              <div style={{ flex: 1, minWidth: 160 }}>
+                <div style={{ fontSize: 17, fontWeight: 800 }}>{c.host || c.name}</div>
+                <div style={{ fontSize: 14, color: "var(--muted)" }}>{c.message}</div>
+              </div>
+              <span style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 14, fontWeight: 800, color: kColor(c.k), background: kSoft(c.k), padding: "7px 13px", borderRadius: 20 }}>
+                <span style={{ width: 9, height: 9, borderRadius: "50%", background: kColor(c.k) }} />{c.statusLabel}
+              </span>
+              <button onClick={() => router.push(`/websites/${c.id}`)} style={{ padding: "10px 16px", borderRadius: 11, border: "1px solid var(--border)", background: "var(--surface)", color: "var(--text)", font: "700 14px inherit", cursor: "pointer" }}>View details</button>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
   const c = data.counts;
   const attn = data.sites.filter((s) => s.status !== "HEALTHY" && s.status !== "NOT_MONITORED" && s.status !== "PAUSED");
   const agentMissing = data.sites.filter((s) => s.agentConnected !== true && s.agentMonitoring?.k !== "ok").length;
   const stats = [
     { label: "Total Websites", value: c.total, color: "var(--accent)", hint: agentMissing ? "Added — agent not connected" : "Under monitoring", href: "/websites" },
     { label: "Healthy", value: c.healthy, color: "var(--ok)", hint: "Working normally", href: "/websites?filter=healthy" },
-    { label: "Need Attention", value: c.attention, color: "var(--warn)", hint: "Look soon", href: "/websites?filter=attention" },
+    { label: "Attention", value: c.attention, color: "var(--warn)", hint: "Look soon", href: "/websites?filter=attention" },
     { label: "Critical", value: c.critical, color: "var(--crit)", hint: "Review now", href: "/websites?filter=critical" },
     { label: "Not Monitored", value: c.notmon, color: "var(--gray)", hint: "Connect to track", href: "/websites" },
   ];
   const distr = [
     { label: "Healthy", value: c.healthy, c: "ok" },
-    { label: "Need Attention", value: c.attention, c: "warn" },
+    { label: "Attention", value: c.attention, c: "warn" },
     { label: "Critical", value: c.critical, c: "crit" },
     { label: "Not Monitored", value: c.notmon, c: "gray" },
   ];
@@ -145,18 +171,17 @@ export function DashboardView() {
           <div style={{ fontSize: 13, fontWeight: 700, color: "var(--muted)", letterSpacing: ".02em" }}>{data.today}</div>
           <h1 style={{ margin: "5px 0 0", fontSize: 31, fontWeight: 800, letterSpacing: "-.025em" }}>Website Health Overview</h1>
           <p data-tour="dash-summary" style={{ margin: "9px 0 0", fontSize: 16, color: "var(--muted)", maxWidth: 680 }}>
-            {c.total === 0
-              ? "No websites added yet. Add a website to start external monitoring. WordPress login, users and file integrity need the agent plugin."
-              : agentMissing
-                ? `${c.total} website${c.total === 1 ? "" : "s"} added. External monitoring can run without the plugin. WordPress agent is not connected on ${agentMissing} site${agentMissing === 1 ? "" : "s"} — install the plugin to finish setup.`
-                : `Your websites are generally healthy — ${c.healthy} of ${c.total} are working normally. ${c.attention + c.critical} need attention, and ${c.critical} need it urgently.`}
+            {portfolioSummary(c)}
+            {c.total > 0 && agentMissing
+              ? ` WordPress agent is not connected on ${agentMissing} site${agentMissing === 1 ? "" : "s"} — install the plugin to finish WordPress checks.`
+              : ""}
           </p>
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12 }}>
             {data.sites.slice(0, 6).map((s) => {
               const agentOk = s.agentConnected || s.agentMonitoring?.k === "ok";
               return (
                 <span key={s.id} style={{ fontSize: 12, fontWeight: 700, color: "var(--muted)", background: "var(--surface-2)", padding: "6px 10px", borderRadius: 20 }}>
-                  {s.name}: External {s.externalMonitoring?.label || "Unknown"} ·{" "}
+                  {s.host || s.name}: External {s.externalMonitoring?.label || "Unknown"} ·{" "}
                   <span style={{ color: agentOk ? "var(--ok)" : "var(--warn)" }}>Agent {s.agentMonitoring?.label || "Not Connected"}</span>
                 </span>
               );
@@ -169,6 +194,7 @@ export function DashboardView() {
             Auto-scan every minute · on
           </span>
           <button
+            data-tour="dash-scan"
             onClick={async () => {
               setScanning(true);
               try {
@@ -187,74 +213,66 @@ export function DashboardView() {
         </div>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(178px,1fr))", gap: 14 }}>
+      <div data-tour="dash-stats" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(min(100%, 196px),1fr))", gap: 14 }}>
         {stats.map((s) => (
           <StatCard key={s.label} {...s} onClick={() => router.push(s.href)} />
         ))}
       </div>
 
-      {data.expiryCards?.length > 0 && (
-        <div>
-          <h3 style={{ margin: "0 0 12px", fontSize: 18, fontWeight: 800 }}>Domain and hosting expiration</h3>
-          <p style={{ margin: "0 0 14px", fontSize: 14, color: "var(--muted)" }}>Domain registration and hosting service are tracked separately. Dates come from stored Hostinger API or RDAP results — this page does not call Hostinger.</p>
-          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-            {data.expiryCards.map((pair) => (
-              <div key={pair.websiteId}>
-                <div style={{ fontSize: 13, fontWeight: 800, color: "var(--muted)", marginBottom: 8 }}>{pair.websiteName}</div>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(260px,1fr))", gap: 12 }}>
-                  <ExpiryCard
-                    k={pair.domain.k}
-                    eyebrow="DOMAIN"
-                    title={pair.domain.name}
-                    expiresAt={pair.domain.expiresAt}
-                    daysLabel={pair.domain.daysLabel}
-                    lines={[
-                      `Registrar: ${pair.domain.registrar}`,
-                      `Source: ${pair.domain.source}`,
-                      `Last checked: ${pair.domain.lastChecked}`,
-                      pair.domain.lastError && pair.domain.lastError !== pair.domain.expiresAt ? `Last verified: ${pair.domain.lastVerified}` : `Last verified: ${pair.domain.lastVerified}`,
-                    ]}
-                    warning={pair.domain.discrepancy ? `Portfolio and renewal dates differ (${pair.domain.expiresAt} vs ${pair.domain.renewalExpiresAt}).` : pair.domain.lastError}
-                    onClick={() => router.push(`/websites/${pair.websiteId}`)}
-                  />
-                  <ExpiryCard
-                    k={pair.hosting.k}
-                    eyebrow="HOSTING"
-                    title={`${pair.hosting.provider}${pair.hosting.plan ? ` · ${pair.hosting.plan}` : ""}`}
-                    expiresAt={pair.hosting.expiresAt}
-                    daysLabel={pair.hosting.daysLabel}
-                    lines={[
-                      `Source: ${pair.hosting.source}`,
-                      `Last checked: ${pair.hosting.lastChecked}`,
-                      `Last verified: ${pair.hosting.lastVerified}`,
-                    ]}
-                    warning={pair.hosting.lastError}
-                    onClick={() => router.push(`/websites/${pair.websiteId}`)}
-                  />
-                </div>
-              </div>
+      <div data-tour="dash-attention-cats" style={{ background: "var(--surface)", border: `1px solid ${(data.attnCategories || []).length ? "var(--crit)" : "var(--border)"}`, borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 22 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 16 }}>
+            <span style={{ width: 11, height: 11, borderRadius: "50%", background: (data.attnCategories || []).length ? "var(--crit)" : "var(--ok)", animation: (data.attnCategories || []).length ? "pulseDot 1.8s infinite" : undefined }} />
+            <h3 style={{ margin: 0, fontSize: 19, fontWeight: 800, letterSpacing: "-.01em" }}>Requires Attention</h3>
+            <span style={{ marginLeft: "auto", background: (data.attnCritCount || 0) ? "var(--crit-soft)" : "var(--ok-soft)", color: (data.attnCritCount || 0) ? "var(--crit)" : "var(--ok)", fontWeight: 800, fontSize: 13, padding: "3px 11px", borderRadius: 20 }}>{data.attnCritCount || 0} critical</span>
+            <button onClick={() => router.push("/attention")} style={{ background: "transparent", border: "none", color: "var(--accent)", font: "700 13px inherit", cursor: "pointer" }}>View all →</button>
+          </div>
+          {(data.attnCategories || []).length === 0 ? (
+            <div style={{ color: "var(--muted)", fontSize: 14 }}>Nothing requires attention right now. Empty categories stay hidden so this never looks healthy by faking zeros.</div>
+          ) : (
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(200px,1fr))", gap: 10 }}>
+            {(data.attnCategories || []).map((cat) => (
+              <button key={cat.label} onClick={() => router.push(cat.href)} style={{ display: "flex", alignItems: "center", gap: 12, padding: "13px 15px", border: "1px solid var(--border)", borderLeft: `4px solid ${kColor(cat.k)}`, borderRadius: 12, background: kSoft(cat.k), cursor: "pointer", textAlign: "left", color: "var(--text)" }}>
+                <span style={{ fontSize: 18 }}>{cat.glyph}</span>
+                <span style={{ flex: 1, fontSize: 14, fontWeight: 700 }}>{cat.label}</span>
+                <span style={{ fontSize: 20, fontWeight: 800, color: kColor(cat.k) }}>{cat.count}</span>
+              </button>
             ))}
           </div>
+          )}
         </div>
-      )}
 
       <div style={{ display: "flex", flexWrap: "wrap", gap: 18 }}>
-        <div data-tour="dash-renewals" style={{ flex: "1.3 1 380px", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 22, minWidth: 0 }}>
+        <div data-tour="dash-renewals" style={{ flex: "1.6 1 420px", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 22, minWidth: 0 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14 }}>
             <span style={{ fontSize: 17 }}>🗓</span>
-            <h3 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>Renewals &amp; Expirations</h3>
+            <h3 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>Expiration Center</h3>
             <button onClick={() => router.push("/renewals")} style={{ marginLeft: "auto", background: "transparent", border: "none", color: "var(--accent)", font: "700 13px inherit", cursor: "pointer" }}>View all →</button>
           </div>
-          <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
-            {data.dashRenewals.length === 0 && <div style={{ color: "var(--muted)", fontSize: 14 }}>No upcoming expirations in the next 30 days.</div>}
-            {data.dashRenewals.map((r) => (
-              <button key={r.site + r.type} onClick={() => router.push(`/websites/${r.websiteId}`)} style={{ display: "flex", alignItems: "center", gap: 12, padding: "11px 13px", border: "1px solid var(--border)", borderRadius: 12, background: kSoft(r.k), cursor: "pointer", textAlign: "left", color: "var(--text)" }}>
-                <span style={{ fontSize: 16 }}>{r.glyph}</span>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontWeight: 800, fontSize: 14, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.site}</div>
-                  <div style={{ fontSize: 12, color: "var(--muted)" }}>{r.type} · {r.provider}</div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))", gap: 12, marginBottom: 14 }}>
+            {(data.expCenter || []).map((g) => (
+              <button key={g.type} onClick={() => router.push("/renewals")} style={{ textAlign: "left", border: "1px solid var(--border)", borderTop: `3px solid ${kColor(g.headK)}`, borderRadius: 12, padding: 15, background: "transparent", cursor: "pointer", color: "var(--text)" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}><span style={{ fontSize: 16 }}>{g.glyph}</span><span style={{ fontSize: 14, fontWeight: 800 }}>{g.type}</span></div>
+                <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 2 }}>Soonest</div>
+                <div style={{ fontSize: 20, fontWeight: 800, color: kColor(g.soonestK), lineHeight: 1 }}>{g.soonest}</div>
+                <div style={{ display: "flex", gap: 6, marginTop: 10, flexWrap: "wrap" }}>
+                  <span style={{ fontSize: 11, fontWeight: 800, color: "var(--crit)", background: "var(--crit-soft)", padding: "2px 8px", borderRadius: 6 }}>{g.crit} crit</span>
+                  <span style={{ fontSize: 11, fontWeight: 800, color: "var(--warn)", background: "var(--warn-soft)", padding: "2px 8px", borderRadius: 6 }}>{g.warn} soon</span>
                 </div>
-                <span style={{ fontSize: 11, fontWeight: 700, color: r.verified || r.sourceKey === "HOSTINGER_API" || r.source === "Hostinger API" ? "var(--info)" : "var(--muted)", background: r.verified || r.source === "Hostinger API" ? "var(--info-soft)" : "var(--surface-2)", padding: "2px 8px", borderRadius: 6 }}>{r.source}</span>
+              </button>
+            ))}
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {(data.expirySerial || []).slice(0, 8).map((r) => (
+              <button
+                key={`${r.websiteId}-${r.kind}`}
+                onClick={() => router.push(`/websites/${r.websiteId}`)}
+                style={{ display: "flex", alignItems: "center", gap: 12, padding: "11px 13px", border: "1px solid var(--border)", borderRadius: 12, background: kSoft(r.k), cursor: "pointer", textAlign: "left", color: "var(--text)" }}
+              >
+                <span style={{ flexShrink: 0, minWidth: 72, textAlign: "center", fontSize: 11, fontWeight: 800, letterSpacing: ".04em", textTransform: "uppercase", color: "#fff", background: r.kind === "Domain" ? "var(--info)" : r.kind === "Hosting" ? "var(--accent)" : "var(--ok)", padding: "5px 8px", borderRadius: 8 }}>{r.kind}</span>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontWeight: 800, fontSize: 14, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.host}</div>
+                  <div style={{ fontSize: 12, color: "var(--muted)" }}>{r.extra}{r.expiresAt ? ` · Expires ${r.expiresAt}` : ""}</div>
+                </div>
                 <span style={{ fontSize: 13, fontWeight: 800, color: kColor(r.k), whiteSpace: "nowrap" }}>{r.daysLabel}</span>
               </button>
             ))}
@@ -263,7 +281,7 @@ export function DashboardView() {
         <div data-tour="dash-security" style={{ flex: "1 1 300px", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 22, minWidth: 0 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14 }}>
             <span style={{ fontSize: 17 }}>🛡</span>
-            <h3 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>Security at a glance</h3>
+            <h3 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>Security Center</h3>
             <button onClick={() => router.push("/security")} style={{ marginLeft: "auto", background: "transparent", border: "none", color: "var(--accent)", font: "700 13px inherit", cursor: "pointer" }}>Open →</button>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -281,7 +299,7 @@ export function DashboardView() {
         <div data-tour="dash-attention" style={{ flex: "2 1 460px", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 22, minWidth: 0 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 4 }}>
             <span style={{ width: 11, height: 11, borderRadius: "50%", background: "var(--crit)", animation: "pulseDot 1.8s infinite" }} />
-            <h3 style={{ margin: 0, fontSize: 19, fontWeight: 800, letterSpacing: "-.01em" }}>Needs Your Attention</h3>
+            <h3 style={{ margin: 0, fontSize: 19, fontWeight: 800, letterSpacing: "-.01em" }}>Affected websites</h3>
             <span style={{ marginLeft: "auto", background: "var(--crit-soft)", color: "var(--crit)", fontWeight: 800, fontSize: 13, padding: "3px 11px", borderRadius: 20 }}>{attn.length} sites</span>
           </div>
           <p style={{ margin: "0 0 16px", color: "var(--muted)", fontSize: 14 }}>{c.critical} need urgent action · {c.attention} to review soon</p>
@@ -291,10 +309,12 @@ export function DashboardView() {
               <div key={a.id} style={{ display: "flex", alignItems: "center", gap: 14, padding: "13px 15px", border: "1px solid var(--border)", borderRadius: 13, background: kSoft(a.k) }}>
                 <span style={{ width: 10, height: 10, borderRadius: "50%", background: kColor(a.k), flexShrink: 0 }} />
                 <div style={{ minWidth: 0, flex: 1 }}>
-                  <div style={{ fontWeight: 800, fontSize: 15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{a.name}</div>
+                  <div style={{ fontWeight: 800, fontSize: 15, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{a.host || a.name}</div>
+                  <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 2 }}>{a.name}{a.client && a.client !== a.name ? ` · ${a.client}` : ""}</div>
                   <div style={{ color: "var(--text)", fontSize: 14, opacity: 0.85 }}>{a.message}</div>
                 </div>
                 <span style={{ flexShrink: 0, fontSize: 12, fontWeight: 800, color: kColor(a.k), background: "var(--surface)", border: "1px solid var(--border)", padding: "3px 9px", borderRadius: 20 }}>{a.statusLabel}</span>
+                <WpAdminButton websiteId={a.id} connected={Boolean(a.agentConnected)} compact />
                 <button onClick={() => router.push(a.hasProblem ? `/problems/${a.id}` : `/websites/${a.id}`)} style={{ flexShrink: 0, padding: "8px 13px", borderRadius: 10, border: "none", background: kColor(a.k), color: "#fff", font: "700 13px inherit", cursor: "pointer" }}>
                   {a.hasProblem ? "View Problem" : "View Website"}
                 </button>
@@ -388,44 +408,5 @@ export function DashboardView() {
         </div>
       </div>
     </div>
-  );
-}
-
-function ExpiryCard(props: {
-  k: string;
-  eyebrow: string;
-  title: string;
-  expiresAt: string | null;
-  daysLabel: string;
-  lines: string[];
-  warning?: string | null;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      onClick={props.onClick}
-      style={{
-        textAlign: "left",
-        background: "var(--surface)",
-        border: "1px solid var(--border)",
-        borderTop: `4px solid ${kColor(props.k)}`,
-        borderRadius: 14,
-        boxShadow: "var(--shadow)",
-        padding: 16,
-        cursor: "pointer",
-        color: "var(--text)",
-      }}
-    >
-      <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: ".06em", color: "var(--muted)" }}>{props.eyebrow}</div>
-      <div style={{ fontWeight: 800, fontSize: 16, marginTop: 4 }}>{props.title}</div>
-      <div style={{ marginTop: 10, fontSize: 14 }}>
-        Expires: <span style={{ fontWeight: 800 }}>{props.expiresAt || "Unknown"}</span>
-      </div>
-      <div style={{ marginTop: 4, fontWeight: 800, color: kColor(props.k) }}>{props.daysLabel}</div>
-      {props.lines.map((line) => (
-        <div key={line} style={{ fontSize: 12, color: "var(--muted)", marginTop: 4 }}>{line}</div>
-      ))}
-      {props.warning && <div style={{ marginTop: 8, fontSize: 12, fontWeight: 700, color: "var(--warn)" }}>{props.warning}</div>}
-    </button>
   );
 }

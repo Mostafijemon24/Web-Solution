@@ -17,13 +17,13 @@ export function Gauge({ value, color, size = 210 }: { value: number; color: stri
 
 export function StatCard({ label, value, color, hint, onClick }: { label: string; value: number | string; color: string; hint: string; onClick?: () => void }) {
   return (
-    <button onClick={onClick} style={{ textAlign: "left", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 18, cursor: onClick ? "pointer" : "default", color: "var(--text)" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-        <span style={{ fontSize: 12, fontWeight: 800, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".05em" }}>{label}</span>
-        <span style={{ width: 11, height: 11, borderRadius: "50%", background: color }} />
+    <button onClick={onClick} style={{ textAlign: "left", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 18, cursor: onClick ? "pointer" : "default", color: "var(--text)", whiteSpace: "normal", minWidth: 0, overflow: "hidden" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8, gap: 8 }}>
+        <span style={{ fontSize: 12, fontWeight: 800, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".05em", lineHeight: 1.3 }}>{label}</span>
+        <span style={{ width: 11, height: 11, borderRadius: "50%", background: color, flexShrink: 0 }} />
       </div>
       <div style={{ fontSize: 40, fontWeight: 800, lineHeight: 1, color }}>{value}</div>
-      <div style={{ fontSize: 13, color: "var(--muted)", marginTop: 6 }}>{hint}</div>
+      <div style={{ fontSize: 13, color: "var(--muted)", marginTop: 6, lineHeight: 1.35 }}>{hint}</div>
     </button>
   );
 }

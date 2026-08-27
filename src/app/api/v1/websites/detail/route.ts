@@ -8,7 +8,19 @@ import { pagespeedConfigured } from "@/lib/monitoring/pagespeed";
 import { malwareLabel } from "@/lib/monitoring/malware";
 import { smtpPublicStatus } from "@/lib/integrations/smtp";
 import { STATUS } from "@/lib/integrations/secrets";
-import { dataSourceLabel } from "@/lib/integrations/hostinger-map";
+import { dataSourceLabel, hostingUiState } from "@/lib/integrations/hostinger-map";
+
+function publicRecord(value: unknown): unknown {
+  if (value == null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(publicRecord);
+  if (value instanceof Date) return value.toISOString();
+  const out: Record<string, unknown> = {};
+  for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+    if (/hash|secret|password|token|credentials|enc$/i.test(key)) continue;
+    out[key] = publicRecord(nested);
+  }
+  return out;
+}
 
 function domainHuman(d: {
   requestedHostname?: string | null;
@@ -73,7 +85,7 @@ export async function GET(req: NextRequest) {
       st,
       human,
       glyph,
-      statusLabel: st === "ok" ? "Healthy" : st === "crit" ? "Problem" : st === "gray" ? "Not configured" : st === "stale" ? "Stale data" : "Needs Attention",
+      statusLabel: st === "ok" ? "Healthy" : st === "crit" ? "Critical" : st === "gray" ? "Not configured" : st === "stale" ? "Stale data" : "Attention",
       lastChecked: extra?.lastChecked,
       source: extra?.source,
     });
@@ -88,10 +100,19 @@ export async function GET(req: NextRequest) {
       lastChecked: site.domain?.lastCheckedAt,
       ok: site.domain?.expiresAt ? !site.domain.lastError : site.domain?.lastError ? false : null,
     });
-    const agent = agentDisplay({ status: site.connection?.agentStatus || "NEVER_CONNECTED", lastHeartbeatAt: site.connection?.lastHeartbeatAt });
+    const agent = agentDisplay({
+      status: site.connection?.agentStatus || "NEVER_CONNECTED",
+      lastHeartbeatAt: site.connection?.lastHeartbeatAt,
+      handshakeAt: site.connection?.handshakeAt,
+    });
     const malwareScan = site.malwareScans[0];
     const malwareUi = malwareLabel(malwareScan?.status || null, Boolean(malwareScan));
     const psi = site.performance?.source === "pagespeed" && site.performance.psiPerformance != null;
+    const hostUi = hostingUiState(site.hosting);
+    const hostMsg = hostUi.dated
+      ? `${site.hosting?.source === "MANUAL" ? "Manual renewal date" : "Verified by provider"} · ${site.hosting?.provider === "HOSTINGER" ? "Hostinger" : site.hosting?.provider}`
+      : hostUi.label;
+    const hostK = hostUi.dated ? (site.hosting?.source === "MANUAL" ? "warn" : "ok") : hostUi.k;
     const smtpMx = displayStatus({ configured: true, lastChecked: site.smtp?.lastCheckedAt, ok: site.smtp ? site.smtp.mxHealthy : null });
     const smtpConn = displayStatus({
       configured: site.smtp?.smtpConnectOk != null,
@@ -111,8 +132,8 @@ export async function GET(req: NextRequest) {
       cat("Redirects", site.redirectObs ? (site.redirectObs.external || site.redirectObs.loop ? "crit" : "ok") : "gray", site.redirectObs ? `${site.redirectObs.hopCount} hop(s) → ${site.redirectObs.finalUrl}` : "No redirect probe yet.", "↪", { source: "HTTP redirects" }),
       cat("Backups", site.backups[0] ? "ok" : "gray", site.backups[0] ? `${site.backups[0].provider || "UpdraftPlus"} · Last backup ${timeAgo(site.backups[0].takenAt)}.` : "No backup reports from the agent.", "⭮", { lastChecked: site.backups[0] ? timeAgo(site.backups[0].takenAt) : undefined, source: site.backups[0]?.provider ? `WordPress Agent / ${site.backups[0].provider}` : "WordPress Agent / UpdraftPlus" }),
       cat("Malware", malwareUi.k, `${malwareUi.label}. ${malwareUi.blurb}`, "☣", { source: "Signature and heuristic analysis" }),
-      cat("WordPress", agent.k === "ok" ? "ok" : "gray", agent.state === "not_configured" ? "Agent not connected." : `${agent.label}${site.connection?.pluginVersion ? ` · plugin ${site.connection.pluginVersion}` : ""}`, "❖", { lastChecked: timeAgo(site.connection?.lastHeartbeatAt), source: "WordPress Agent" }),
-      cat("Hosting", site.hosting?.expiresAt ? (site.hosting.source === "MANUAL" ? "warn" : "ok") : "gray", site.hosting?.expiresAt ? `${site.hosting.source === "MANUAL" ? "Manual renewal date" : "Verified by provider"} · ${site.hosting.provider === "HOSTINGER" ? "Hostinger" : site.hosting.provider}` : site.hosting?.lastError || "Hosting expiration not mapped.", "🖥", { lastChecked: timeAgo(site.hosting?.lastVerifiedAt || site.hosting?.lastCheckedAt), source: dataSourceLabel(site.hosting?.source) }),
+      cat("WordPress", agent.k === "ok" ? "ok" : agent.state === "stale" ? "warn" : agent.state === "not_configured" ? "gray" : agent.k, agent.state === "not_configured" ? "Agent not connected." : `${agent.label}${site.connection?.pluginVersion ? ` · plugin ${site.connection.pluginVersion}` : ""}`, "❖", { lastChecked: timeAgo(site.connection?.lastHeartbeatAt), source: "WordPress Agent" }),
+      cat("Hosting", hostK, hostMsg, "🖥", { lastChecked: timeAgo(site.hosting?.lastVerifiedAt || site.hosting?.lastCheckedAt), source: dataSourceLabel(site.hosting?.source) }),
     ];
     return {
       data: {
@@ -129,7 +150,7 @@ export async function GET(req: NextRequest) {
         },
         emailConfigured: smtpStatus === STATUS.CONNECTED || smtpStatus === STATUS.HEALTHY,
         tech: JSON.stringify(
-          {
+          publicRecord({
             url: site.url,
             ssl: site.certificate,
             domain: site.domain,
@@ -139,12 +160,31 @@ export async function GET(req: NextRequest) {
             performance: site.performance,
             redirect: site.redirectObs,
             dns: site.dnsSnapshots[0]?.records ?? null,
-          },
+          }),
           null,
           2,
         ),
-        connection: site.connection,
-        problems: site.problems,
+        connection: site.connection
+          ? {
+              sitePublicId: site.connection.sitePublicId,
+              pluginVersion: site.connection.pluginVersion,
+              agentStatus: site.connection.agentStatus,
+              lastHeartbeatAt: site.connection.lastHeartbeatAt,
+              handshakeAt: site.connection.handshakeAt,
+              connectStep: site.connection.connectStep,
+              verifiedAt: site.connection.verifiedAt,
+            }
+          : null,
+        problems: site.problems.map((p) => ({
+          id: p.id,
+          title: p.title,
+          category: p.category,
+          severity: p.severity,
+          open: p.open,
+          detectedAt: p.detectedAt,
+          meaning: p.meaning,
+          action: p.action,
+        })),
       },
     };
   });

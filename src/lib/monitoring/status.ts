@@ -18,23 +18,25 @@ export function displayStatus(opts: {
   if (fresh === "stale") return { state: "stale", label: "Stale data", k: "warn" };
   if (opts.ok === false) return { state: "failed", label: "Failed", k: "crit" };
   if (opts.ok === null) return { state: "unknown", label: "Unknown", k: "gray" };
-  if (opts.warning) return { state: "warning", label: "Needs Attention", k: "warn" };
+  if (opts.warning) return { state: "warning", label: "Attention", k: "warn" };
   return { state: "healthy", label: "Healthy", k: "ok" };
 }
 
 export function agentDisplay(opts: {
   status: string;
   lastHeartbeatAt?: Date | null;
+  handshakeAt?: Date | null;
   staleMinutes?: number;
 }): { state: MetricState; label: string; k: string } {
   const staleMs = (opts.staleMinutes ?? 15) * 60 * 1000;
-  if (opts.status === "NEVER_CONNECTED" || !opts.lastHeartbeatAt) {
+  if (opts.status === "AUTH_FAILED") return { state: "failed", label: "Authentication Failed", k: "crit" };
+  if (opts.status === "DISCONNECTED") return { state: "failed", label: "Disconnected", k: "crit" };
+  const seen = Boolean(opts.lastHeartbeatAt || opts.handshakeAt);
+  if (!seen) {
     return { state: "not_configured", label: "Not Connected", k: "gray" };
   }
-  if (opts.status === "AUTH_FAILED") return { state: "failed", label: "Authentication Failed", k: "crit" };
   if (opts.status === "OUTDATED") return { state: "warning", label: "Agent Outdated", k: "warn" };
-  if (opts.status === "DISCONNECTED") return { state: "failed", label: "Disconnected", k: "crit" };
-  if (freshness(opts.lastHeartbeatAt, staleMs) === "stale" || opts.status === "STALE") {
+  if (freshness(opts.lastHeartbeatAt, staleMs) === "stale" || freshness(opts.lastHeartbeatAt, staleMs) === "never" || opts.status === "STALE") {
     return { state: "stale", label: "No Recent Heartbeat", k: "warn" };
   }
   if (opts.status === "DEGRADED") return { state: "warning", label: "Degraded", k: "warn" };

@@ -17,7 +17,7 @@ export async function GET(req: NextRequest) {
     };
     const rows = await prisma.incident.findMany({
       where,
-      include: { website: true, problem: true },
+      include: { website: { include: { connection: true } }, problem: true },
       orderBy: { detectedAt: "desc" },
       take: 100,
     });
@@ -26,7 +26,10 @@ export async function GET(req: NextRequest) {
         id: i.id,
         publicId: i.publicId,
         site: i.website.name,
+        host: i.website.url.replace(/^https?:\/\//, "").replace(/\/$/, ""),
+        url: i.website.url,
         websiteId: i.websiteId,
+        agentConnected: Boolean(i.website.connection?.handshakeAt || i.website.connection?.lastHeartbeatAt),
         title: i.title,
         severity: i.severity,
         status: i.status,
@@ -36,6 +39,8 @@ export async function GET(req: NextRequest) {
         evidence: i.evidence,
         timeline: i.timeline,
         meaning: i.problem?.meaning,
+        cause: i.problem?.meaning,
+        code: i.problem?.fingerprint || i.category,
         action: i.problem?.action,
         who: i.problem?.who,
         tech: i.evidence,

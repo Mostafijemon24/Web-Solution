@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Web Solution Monitoring Agent
  * Description: Authenticated telemetry for Web Solution — handshake, users, logins, file integrity and malware heuristics. Never stores WordPress admin passwords on Web Solution.
- * Version: 1.3.0
+ * Version: 1.3.2
  * Author: Web Solution
  */
 
@@ -11,9 +11,10 @@ if (!defined('ABSPATH')) exit;
 class Web_Solution_Agent {
   const OPTION = 'web_solution_agent';
   const STATUS = 'web_solution_agent_status';
-  const VERSION = '1.3.0';
+  const VERSION = '1.3.2';
 
   public static function init() {
+    add_filter('cron_schedules', [__CLASS__, 'schedules']);
     add_action('admin_menu', [__CLASS__, 'menu']);
     add_action('admin_init', [__CLASS__, 'register']);
     add_action('add_option_' . self::OPTION, [__CLASS__, 'on_add'], 10, 2);
@@ -25,10 +26,57 @@ class Web_Solution_Agent {
     add_action('delete_user', [__CLASS__, 'on_delete_user'], 10, 1);
     add_action('wp_login', [__CLASS__, 'on_login'], 10, 2);
     add_action('wp_login_failed', [__CLASS__, 'on_login_failed'], 10, 1);
-    if (!wp_next_scheduled('ws_agent_cron')) wp_schedule_event(time(), 'hourly', 'ws_agent_cron');
+    add_action('init', [__CLASS__, 'maybe_magic_login'], 0);
+    add_action('login_init', [__CLASS__, 'maybe_magic_login'], 0);
+    add_action('init', [__CLASS__, 'maybe_heartbeat'], 20);
     if (!wp_next_scheduled('ws_agent_malware')) wp_schedule_event(time(), 'daily', 'ws_agent_malware');
     add_action('ws_agent_cron', [__CLASS__, 'heartbeat']);
     add_action('ws_agent_malware', [__CLASS__, 'malware_scan']);
+    self::ensure_cron();
+  }
+
+  public static function schedules($schedules) {
+    $schedules['ws_five_minutes'] = ['interval' => 300, 'display' => 'Every 5 minutes'];
+    return $schedules;
+  }
+
+  public static function ensure_cron() {
+    $ev = function_exists('wp_get_scheduled_event') ? wp_get_scheduled_event('ws_agent_cron') : false;
+    $interval = is_object($ev) ? (int) ($ev->interval ?? 0) : 0;
+    if ($interval !== 300) {
+      $next = wp_next_scheduled('ws_agent_cron');
+      if ($next) wp_unschedule_event($next, 'ws_agent_cron');
+      wp_schedule_event(time() + 45, 'ws_five_minutes', 'ws_agent_cron');
+    }
+  }
+
+  public static function maybe_magic_login() {
+    if (empty($_GET['ws_agent_login'])) return;
+    $ticket = sanitize_text_field(wp_unslash($_GET['ws_agent_login']));
+    if ($ticket === '') return;
+    $res = self::post(['kind' => 'login-redeem', 'ticket' => $ticket]);
+    $status = self::interpret($res);
+    if (empty($status['ok'])) {
+      wp_die(esc_html($status['detail'] ?? 'Login link expired or invalid. Create a new WP Admin link from Web Solution.'), 'Web Solution login', ['response' => 401]);
+    }
+    $admins = get_users(['role' => 'administrator', 'number' => 1, 'orderby' => 'ID', 'order' => 'ASC']);
+    if (!$admins) {
+      wp_die('No administrator user exists on this WordPress site.', 'Web Solution login', ['response' => 500]);
+    }
+    $user = $admins[0];
+    wp_set_current_user($user->ID);
+    wp_set_auth_cookie($user->ID, true, is_ssl());
+    nocache_headers();
+    wp_safe_redirect(admin_url());
+    exit;
+  }
+
+  public static function maybe_heartbeat() {
+    if (get_transient('ws_agent_hb_lock')) return;
+    $o = self::opts();
+    if (empty($o['endpoint']) || empty($o['token']) || empty($o['site_id'])) return;
+    set_transient('ws_agent_hb_lock', 1, 4 * MINUTE_IN_SECONDS);
+    self::heartbeat(false);
   }
 
   public static function menu() {
@@ -143,21 +191,27 @@ class Web_Solution_Agent {
     }, $users);
   }
 
-  public static function heartbeat() {
-    $active = wp_get_active_and_valid_plugins();
-    $plugins = [];
-    foreach ($active as $file) {
-      $data = get_plugin_data($file, false, false);
-      $plugins[] = ['name' => $data['Name'] ?? basename($file), 'version' => $data['Version'] ?? '', 'active' => true];
-    }
-    self::post([
+  public static function heartbeat($full = null) {
+    $last_full = (int) get_option('ws_agent_last_full', 0);
+    $do_full = $full === true || ($full !== false && $last_full < time() - 50 * 60);
+    $payload = [
       'kind' => 'heartbeat',
       'heartbeat' => true,
-      'plugins' => $plugins,
-      'files' => self::file_payload(),
-      'users' => self::users_payload(),
-      'backups' => self::backups_payload(),
-    ]);
+    ];
+    if ($do_full) {
+      $active = wp_get_active_and_valid_plugins();
+      $plugins = [];
+      foreach ($active as $file) {
+        $data = get_plugin_data($file, false, false);
+        $plugins[] = ['name' => $data['Name'] ?? basename($file), 'version' => $data['Version'] ?? '', 'active' => true];
+      }
+      $payload['plugins'] = $plugins;
+      $payload['files'] = self::file_payload();
+      $payload['users'] = self::users_payload();
+      $payload['backups'] = self::backups_payload();
+      update_option('ws_agent_last_full', time(), false);
+    }
+    self::post($payload);
   }
 
   public static function file_payload() {

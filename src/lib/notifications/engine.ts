@@ -43,51 +43,61 @@ export async function notifyOrg(opts: {
     : null;
   if (recent) return { deduped: true };
 
-  await prisma.notification.createMany({
-    data: members.map((m) => ({
-      organizationId: opts.organizationId,
-      userId: m.userId,
-      title: opts.title,
-      body: opts.body,
-      site: opts.site,
-      category: opts.category,
-      severity: opts.severity ?? Severity.INFO,
-      href: opts.href,
-    })),
-  });
+  if (!members.length) return { skipped: true as const };
+
+  try {
+    await prisma.notification.createMany({
+      data: members.map((m) => ({
+        organizationId: opts.organizationId,
+        userId: m.userId,
+        title: opts.title,
+        body: opts.body,
+        site: opts.site,
+        category: opts.category,
+        severity: opts.severity ?? Severity.INFO,
+        href: opts.href,
+      })),
+    });
+  } catch (err) {
+    console.error("[notify]", err);
+  }
 
   if (opts.email) {
-    const smtpStatus = await smtpPublicStatus(opts.organizationId);
-    const canSend = smtpStatus === STATUS.CONNECTED || smtpStatus === STATUS.HEALTHY;
-    if (!canSend) {
-      return { deduped: false, emailSkipped: true as const };
-    }
-    const rules = await prisma.notificationRule.findMany({
-      where: { organizationId: opts.organizationId, enabled: true },
-    });
-    const emails = members
-      .filter((m) => {
-        const rule = rules.find((r) => r.userId === m.userId && r.key === opts.category);
-        if (rule && !rule.channels.includes(NotificationChannel.EMAIL)) return false;
-        return true;
-      })
-      .map((m) => m.user.email);
-
-    if (emails.length) {
-      await sendAlertEmail({
-        to: emails,
-        subject: opts.email.subject,
-        intro: opts.email.intro,
-        site: opts.site || "Portfolio",
-        label: opts.email.label,
-        problem: opts.email.problem,
-        action: opts.email.action,
-        button: opts.email.button,
-        href: `${env().APP_URL}${opts.href || "/notifications"}`,
-        color: opts.email.color,
-        organizationId: opts.organizationId,
-        type: opts.category,
+    try {
+      const smtpStatus = await smtpPublicStatus(opts.organizationId);
+      const canSend = smtpStatus === STATUS.CONNECTED || smtpStatus === STATUS.HEALTHY;
+      if (!canSend) {
+        return { deduped: false, emailSkipped: true as const };
+      }
+      const rules = await prisma.notificationRule.findMany({
+        where: { organizationId: opts.organizationId, enabled: true },
       });
+      const emails = members
+        .filter((m) => {
+          const rule = rules.find((r) => r.userId === m.userId && r.key === opts.category);
+          if (rule && !rule.channels.includes(NotificationChannel.EMAIL)) return false;
+          return true;
+        })
+        .map((m) => m.user.email);
+
+      if (emails.length) {
+        await sendAlertEmail({
+          to: emails,
+          subject: opts.email.subject,
+          intro: opts.email.intro,
+          site: opts.site || "Portfolio",
+          label: opts.email.label,
+          problem: opts.email.problem,
+          action: opts.email.action,
+          button: opts.email.button,
+          href: `${env().APP_URL}${opts.href || "/notifications"}`,
+          color: opts.email.color,
+          organizationId: opts.organizationId,
+          type: opts.category,
+        });
+      }
+    } catch (err) {
+      console.error("[notify-email]", err);
     }
   }
 

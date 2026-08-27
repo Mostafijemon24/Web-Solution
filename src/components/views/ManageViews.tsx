@@ -72,7 +72,14 @@ export function ConnectView() {
         }
       }
       if (step === 6 && siteId) {
-        await api("/api/v1/websites", { method: "PATCH", body: JSON.stringify({ id: siteId, scan: true }) });
+        try {
+          const r = await api<{ ok?: boolean; status?: string; message?: string }>("/api/v1/websites", { method: "PATCH", body: JSON.stringify({ id: siteId, scan: true }) });
+          if (r.status === "SCAN_FAILED") {
+            setError(r.message || "Initial scan did not finish. You can continue — monitoring will retry automatically.");
+          }
+        } catch (e) {
+          setError(e instanceof Error ? e.message : "Initial scan could not finish. You can continue — monitoring will retry automatically.");
+        }
       }
       if (step === 8) {
         router.push("/dashboard");
@@ -86,8 +93,8 @@ export function ConnectView() {
 
   return (
     <div style={{ display: "flex", flexWrap: "wrap", gap: 26, animation: "fadeUp .4s ease" }}>
-      <div style={{ flex: "1 1 220px" }}>
-        <h1 data-tour="connect-top" style={{ margin: "0 0 18px", fontSize: 26, fontWeight: 800, letterSpacing: "-.02em" }}>Add a Website</h1>
+      <div data-tour="connect-top" style={{ flex: "1 1 220px" }}>
+        <h1 style={{ margin: "0 0 18px", fontSize: 26, fontWeight: 800, letterSpacing: "-.02em" }}>Add a Website</h1>
         <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
           {STEPS.map((d, i) => {
             const n = i + 1, done = n < step, cur = n === step;
@@ -100,7 +107,7 @@ export function ConnectView() {
           })}
         </div>
       </div>
-      <div style={{ flex: "2 1 380px", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 26, minWidth: 0 }}>
+      <div data-tour="connect-body" style={{ flex: "2 1 380px", background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 26, minWidth: 0 }}>
         <div style={{ fontSize: 13, fontWeight: 800, color: "var(--accent)", textTransform: "uppercase", letterSpacing: ".05em" }}>Step {step} of 8</div>
         <h2 style={{ margin: "6px 0", fontSize: 22, fontWeight: 800 }}>{STEPS[step - 1][0]}</h2>
         <p style={{ margin: "0 0 20px", color: "var(--muted)", fontSize: 15 }}>{STEPS[step - 1][1]}</p>
@@ -170,7 +177,7 @@ export function ConnectView() {
             </div>
           </div>
         )}
-        {(step === 5 || verify) && verify && (
+        {step === 5 && verify && (
           <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 18 }}>
             {Object.entries(verify).map(([k, v]) => (
               <div key={k} style={{ fontSize: 13 }}>
@@ -271,7 +278,7 @@ export function IntegrationsView() {
     <div style={{ display: "flex", flexDirection: "column", gap: 20, animation: "fadeUp .4s ease" }}>
       {toast && <div style={{ background: toast.startsWith("Could") || toast.includes("fail") ? "var(--crit-soft)" : "var(--ok-soft)", color: toast.startsWith("Could") || toast.includes("fail") ? "var(--crit)" : "var(--ok)", padding: 12, borderRadius: 10, fontWeight: 700 }}>{toast}</div>}
       <PageHead tour="integrations-top" title="Integrations" sub="Connect the services that feed monitoring data. Secrets are stored encrypted — never exposed here. Connected only after a real API or SMTP check succeeds." />
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(300px,1fr))", gap: 16 }}>
+      <div data-tour="integrations-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill,minmax(300px,1fr))", gap: 16 }}>
         {rows.map((g) => {
           const connected = positive(g.status);
           const err = g.status === "error" || g.status === "reauth_required";
@@ -305,6 +312,15 @@ export function IntegrationsView() {
                 </select>
               )}
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                {g.key === "wp" ? (
+                  <button
+                    type="button"
+                    onClick={() => { window.location.href = "/websites/new"; }}
+                    style={{ padding: "9px 15px", borderRadius: 10, border: "none", background: "var(--accent)", color: "#fff", font: "700 13px inherit", cursor: "pointer" }}
+                  >
+                    {connected ? "Add another website" : "Add website"}
+                  </button>
+                ) : (
                 <button onClick={async () => {
                   try {
                     if (g.oauth && !connected) {
@@ -326,7 +342,8 @@ export function IntegrationsView() {
                     setToast(e instanceof Error ? e.message : `Could not update ${g.name}`);
                   }
                 }} style={{ padding: "9px 15px", borderRadius: 10, border: "none", background: err ? "var(--crit)" : "var(--accent)", color: "#fff", font: "700 13px inherit", cursor: "pointer" }}>{connected ? "Disconnect" : g.needsResource ? "Verify selection" : err ? "Reconnect" : "Connect"}</button>
-                {(connected || g.status === "connecting") && (
+                )}
+                {(g.key === "wp" || connected || g.status === "connecting") && (
                   <button onClick={async () => {
                     const r = await api<{ ok?: boolean; message?: string }>("/api/v1/integrations", { method: "POST", body: JSON.stringify({ id: g.id, action: "test" }) });
                     setToast(r.message || (r.ok ? `${g.name} connection is working` : `Test failed`));
@@ -414,14 +431,15 @@ export function ReportsView() {
 }
 
 export function BillingView() {
-  const [data, setData] = useState<{ plan?: { name: string; priceCents: number }; usage: { sites: number; sitesLimit: number; members: number; membersLimit: number }; catalog: { key: string; name: string; priceCents: number; unit: string; sites: string }[]; invoices: { date: string; amount: string; status: string }[] } | null>(null);
+  const [data, setData] = useState<{ plan?: { name: string; priceCents: number }; usage: { sites: number; sitesLimit: number; members: number; membersLimit: number }; catalog: { key: string; name: string; priceCents: number; unit: string; sites: string }[]; invoices: { date: string; amount: string; status: string }[]; canChangePlan?: boolean } | null>(null);
   const [msg, setMsg] = useState("");
   useEffect(() => { api<{ data: typeof data }>("/api/v1/billing").then((r) => setData(r.data)); }, []);
   if (!data) return <div style={{ color: "var(--muted)" }}>Loading billing…</div>;
+  const canChange = Boolean(data.canChangePlan);
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 20, animation: "fadeUp .4s ease" }}>
       {msg && <div style={{ background: "var(--warn-soft)", color: "var(--warn)", padding: 12, borderRadius: 10, fontWeight: 700 }}>{msg}</div>}
-      <div data-tour="billing-top"><PageHead title="Billing & Plan" sub="Manage your subscription for this workspace." /></div>
+      <div data-tour="billing-top"><PageHead title="Billing & Plan" sub={canChange ? "Manage your subscription for this workspace." : "Plan and usage for this workspace. Plan changes require an Owner or Admin."} /></div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(280px,1fr))", gap: 16 }}>
         <div style={{ background: "var(--accent-soft)", border: "1px solid var(--accent)", borderRadius: "var(--radius)", padding: 22 }}>
           <div style={{ fontSize: 12, fontWeight: 800, color: "var(--accent)", textTransform: "uppercase" }}>Current plan</div>
@@ -444,7 +462,17 @@ export function BillingView() {
               <div style={{ fontWeight: 800 }}>{p.name}</div>
               <div style={{ fontSize: 26, fontWeight: 800 }}>{p.priceCents ? `$${p.priceCents / 100}` : p.name === "Enterprise" ? "Custom" : "$0"}<span style={{ fontSize: 13, color: "var(--muted)" }}>{p.unit}</span></div>
               <div style={{ fontSize: 13, color: "var(--muted)" }}>{p.sites}</div>
-              <button onClick={async () => { const r = await api<{ message?: string }>("/api/v1/billing", { method: "POST" }); setMsg(r.message || "Plan change requires a payment provider."); }} style={{ marginTop: 8, width: "100%", padding: 10, borderRadius: 10, border: current ? "1px solid var(--border)" : "none", background: current ? "var(--surface)" : "var(--accent)", color: current ? "var(--muted)" : "#fff", font: "700 13px inherit", cursor: "pointer" }}>{current ? "Current plan" : p.name === "Enterprise" ? "Contact sales" : "Switch plan"}</button>
+              <button
+                disabled={!canChange || current}
+                onClick={async () => {
+                  if (!canChange || current) return;
+                  const r = await api<{ message?: string }>("/api/v1/billing", { method: "POST" });
+                  setMsg(r.message || "Plan change requires a payment provider.");
+                }}
+                style={{ marginTop: 8, width: "100%", padding: 10, borderRadius: 10, border: current || !canChange ? "1px solid var(--border)" : "none", background: current || !canChange ? "var(--surface)" : "var(--accent)", color: current || !canChange ? "var(--muted)" : "#fff", font: "700 13px inherit", cursor: !canChange || current ? "default" : "pointer" }}
+              >
+                {current ? "Current plan" : !canChange ? "View only" : p.name === "Enterprise" ? "Contact sales" : "Switch plan"}
+              </button>
             </div>
           );
         })}

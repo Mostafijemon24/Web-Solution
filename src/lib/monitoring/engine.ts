@@ -8,6 +8,7 @@ import {
   classifyRedirectChain,
   classifySsl,
   expectedHostOf,
+  hostMatchesCertificate,
   hostnameOf,
   hostingAlertSlot,
   httpErrorKind,
@@ -88,7 +89,7 @@ export async function persistProblemsAndIncidents(
           websiteId,
           category: p.category,
           title: `${p.title.replace(/\.$/, "")} — now resolved.`,
-        });
+        }).catch((err) => console.error("[recover]", websiteId, p.fingerprint, err));
       }
     }
   }
@@ -127,7 +128,7 @@ export async function persistProblemsAndIncidents(
       title: f.title,
       severity: f.severity,
       evidence: f.evidence,
-    });
+    }).catch((err) => console.error("[incident]", websiteId, f.fingerprint, err));
   }
 }
 
@@ -162,8 +163,9 @@ export async function checkHttpAndRedirect(websiteId: string, url: string) {
     create: { websiteId, ttfbMs: probe.latencyMs, loadMs: probe.latencyMs, source: "http", lastCheckedAt: new Date() },
     update: { ttfbMs: probe.latencyMs, loadMs: probe.latencyMs, lastCheckedAt: new Date() },
   });
-  const noindex = /name=["']robots["'][^>]*content=["'][^"']*noindex/i.test(probe.body);
-  const canonical = probe.body.match(/rel=["']canonical["'][^>]*href=["']([^"']+)/i)?.[1] || null;
+  const head = probe.body.slice(0, 512_000);
+  const noindex = /name=["']robots["'][^>]*content=["'][^"']*noindex/i.test(head);
+  const canonical = head.match(/rel=["']canonical["'][^>]*href=["']([^"']+)/i)?.[1] || null;
   await prisma.seoCheck.upsert({
     where: { websiteId },
     create: { websiteId, noindex, canonical, indexable: !noindex, lastCheckedAt: new Date() },
@@ -237,10 +239,12 @@ export async function checkSsl(websiteId: string, url: string) {
         }
         const alt = String((cert as { subjectaltname?: string }).subjectaltname || "");
         const cn = (cert.subject as { CN?: string } | undefined)?.CN;
-        const mismatch = Boolean(host) && !alt.toLowerCase().includes(host.toLowerCase()) && cn?.toLowerCase() !== host.toLowerCase();
+        const mismatch = Boolean(host) && !hostMatchesCertificate(host, alt, cn);
+        const expiresAt = new Date(cert.valid_to);
+        const validFrom = cert.valid_from ? new Date(cert.valid_from) : null;
         resolve({
-          expiresAt: new Date(cert.valid_to),
-          validFrom: cert.valid_from ? new Date(cert.valid_from) : null,
+          expiresAt: Number.isNaN(expiresAt.getTime()) ? null : expiresAt,
+          validFrom: validFrom && !Number.isNaN(validFrom.getTime()) ? validFrom : null,
           issuer: (cert.issuer as { O?: string; CN?: string } | undefined)?.O || (cert.issuer as { CN?: string } | undefined)?.CN || null,
           subject: cn || host,
           mismatch,
@@ -821,7 +825,25 @@ export async function runWebsiteMonitor(websiteId: string, opts?: { includeSlow?
   const cfg = await orgConfig(site.organizationId);
   const maintenance = site.maintenanceUntil && site.maintenanceUntil > new Date();
 
-  const http = await checkHttpAndRedirect(websiteId, site.url);
+  const http = await checkHttpAndRedirect(websiteId, site.url).catch((err) => {
+    console.error("[monitor] http", websiteId, err);
+    const hops: { status: number; location: string | null; url: string }[] = [];
+    return {
+      ok: false,
+      probe: {
+        originalUrl: site.url,
+        finalUrl: site.url,
+        hops,
+        status: 0,
+        latencyMs: 0,
+        body: "",
+        error: err instanceof Error ? err.message : "HTTP check failed",
+        classification: classifyRedirectChain({ originalUrl: site.url, hops, finalUrl: site.url }),
+      },
+      noindex: false,
+      kind: "error",
+    };
+  });
   const downOpen = await prisma.problem.findFirst({ where: { websiteId, fingerprint: "uptime-down", open: true } });
   const uptime = uptimeAfterCheck({
     consecutiveFail: site.consecutiveFail,
@@ -939,7 +961,6 @@ export async function runWebsiteMonitor(websiteId: string, opts?: { includeSlow?
     const [domainResult, smtpResult] = await Promise.allSettled([
       checkDomain(websiteId, site.url),
       checkSmtpHealth(websiteId, site.url),
-      checkPageSpeed(websiteId, site.url, site.organizationId),
     ]);
     if (domainResult.status === "fulfilled") {
       findings.push(...domainFindings(websiteId, domainResult.value, cfg));
@@ -961,16 +982,28 @@ export async function runWebsiteMonitor(websiteId: string, opts?: { includeSlow?
     ...(opts?.includeSlow ? ["domain-expiring", "smtp-down"] : []),
   ];
   if (!maintenance) {
-    await persistProblemsAndIncidents(websiteId, site.organizationId, findings, { authoritative });
+    try {
+      await persistProblemsAndIncidents(websiteId, site.organizationId, findings, { authoritative });
+    } catch (err) {
+      console.error("[monitor] persist", websiteId, err);
+    }
   } else if (uptime.decision === "offline" || (redir.external && redir.suspicious)) {
-    await persistProblemsAndIncidents(
-      websiteId,
-      site.organizationId,
-      findings.filter((f) => f.fingerprint === "uptime-down" || f.fingerprint === "redirect-external"),
-      { authoritative: ["uptime-down", "redirect-external"] },
-    );
+    try {
+      await persistProblemsAndIncidents(
+        websiteId,
+        site.organizationId,
+        findings.filter((f) => f.fingerprint === "uptime-down" || f.fingerprint === "redirect-external"),
+        { authoritative: ["uptime-down", "redirect-external"] },
+      );
+    } catch (err) {
+      console.error("[monitor] persist", websiteId, err);
+    }
   }
-  await recomputeWebsiteHealth(websiteId);
+  try {
+    await recomputeWebsiteHealth(websiteId);
+  } catch (err) {
+    console.error("[monitor] health", websiteId, err);
+  }
 }
 
 export async function runHostingAlerts() {

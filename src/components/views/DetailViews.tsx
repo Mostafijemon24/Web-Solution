@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { api } from "@/lib/client";
 import { kColor, kSoft, inputStyle, labelStyle } from "@/lib/ui";
 import { Gauge } from "@/components/ui/Bits";
+import { WpAdminButton } from "@/components/ui/WpAdminButton";
 
 export function WebsiteDetailView() {
   const { id } = useParams<{ id: string }>();
@@ -26,8 +27,8 @@ export function WebsiteDetailView() {
           <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
             <div style={{ width: 48, height: 48, borderRadius: 13, background: "var(--accent-soft)", color: "var(--accent)", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 800, fontSize: 20 }}>{String(data.initial)}</div>
             <div>
-              <h1 style={{ margin: 0, fontSize: 24, fontWeight: 800 }}>{String(data.name)}</h1>
-              <div style={{ fontSize: 14, color: "var(--muted)" }}>{String(data.client)} · Checked {String(data.lastChecked)}</div>
+              <h1 style={{ margin: 0, fontSize: 24, fontWeight: 800 }}>{String(data.host || data.name)}</h1>
+              <div style={{ fontSize: 14, color: "var(--muted)" }}>{String(data.name)}{data.client && data.client !== data.name ? ` · ${String(data.client)}` : ""} · Checked {String(data.lastChecked)}</div>
             </div>
             <span style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 8, fontSize: 14, fontWeight: 800, color: kColor(k), background: kSoft(k), padding: "8px 14px", borderRadius: 20 }}>
               <span style={{ width: 9, height: 9, borderRadius: "50%", background: kColor(k) }} />{String(data.statusLabel)}
@@ -45,6 +46,14 @@ export function WebsiteDetailView() {
           {Boolean(data.hasProblem) && (
             <button onClick={() => router.push(`/problems/${id}`)} style={{ marginTop: 16, padding: "12px 18px", borderRadius: 12, border: "none", background: kColor(k), color: "#fff", font: "700 15px inherit", cursor: "pointer" }}>See what&apos;s wrong & how to fix it →</button>
           )}
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }} data-tour="det-wp">
+            {data.url ? (
+              <a href={String(data.url)} target="_blank" rel="noreferrer" style={{ padding: "10px 14px", borderRadius: 11, border: "1px solid var(--border)", background: "var(--surface)", color: "var(--text)", font: "700 13px inherit", textDecoration: "none" }}>
+                Open site
+              </a>
+            ) : null}
+            <WpAdminButton websiteId={String(id)} connected={Boolean((data as { agentConnected?: boolean }).agentConnected) || (data.layers as { agent?: { state?: string } } | undefined)?.agent?.state !== "not_configured"} />
+          </div>
           <button
             onClick={async () => {
               if (!window.confirm(`Delete ${String(data.name)}? This cannot be undone.`)) return;
@@ -66,36 +75,29 @@ export function WebsiteDetailView() {
           <div style={{ display: "inline-block", marginTop: 6, fontSize: 13, fontWeight: 800, color: kColor(k), background: kSoft(k), padding: "5px 14px", borderRadius: 20 }}>{String(data.scoreBand)}</div>
         </div>
       </div>
-      {Boolean((data as { expiry?: { domain: Record<string, unknown>; hosting: Record<string, unknown> } }).expiry) && (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(260px,1fr))", gap: 14 }}>
+      {Boolean((data as { expiry?: { domain: Record<string, unknown>; hosting: Record<string, unknown>; ssl?: Record<string, unknown> } }).expiry) && (
+        <div data-tour="det-expiry" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(220px,1fr))", gap: 14 }}>
           {(() => {
-            const expiry = (data as { expiry: { domain: Record<string, string | number | boolean | null>; hosting: Record<string, string | number | boolean | null> } }).expiry;
+            const expiry = (data as { expiry: { domain: Record<string, string | number | boolean | null>; hosting: Record<string, string | number | boolean | null>; ssl?: Record<string, string | number | boolean | null> } }).expiry;
             const d = expiry.domain;
             const h = expiry.hosting;
+            const s = expiry.ssl;
+            const card = (kind: string, title: string, expiresAt: string | null | undefined, daysLabel: string, extra: string[]) => (
+              <div key={kind} style={{ background: "var(--surface)", border: "1px solid var(--border)", borderTop: `4px solid ${kind === "Domain" ? "var(--info)" : kind === "Hosting" ? "var(--accent)" : "var(--ok)"}`, borderRadius: 14, boxShadow: "var(--shadow)", padding: 18 }}>
+                <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: ".06em", color: "var(--muted)" }}>{kind}</div>
+                <div style={{ fontWeight: 800, fontSize: 18, marginTop: 4 }}>{title}</div>
+                <div style={{ marginTop: 10 }}>Expires: <strong>{expiresAt || "Unknown"}</strong></div>
+                <div style={{ fontWeight: 800, marginTop: 4 }}>{daysLabel}</div>
+                {extra.map((line) => (
+                  <div key={line} style={{ fontSize: 13, color: "var(--muted)", marginTop: 6 }}>{line}</div>
+                ))}
+              </div>
+            );
             return (
               <>
-                <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderTop: "4px solid var(--accent)", borderRadius: 14, boxShadow: "var(--shadow)", padding: 18 }}>
-                  <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: ".06em", color: "var(--muted)" }}>DOMAIN</div>
-                  <div style={{ fontWeight: 800, fontSize: 18, marginTop: 4 }}>{String(d.name)}</div>
-                  <div style={{ marginTop: 10 }}>Expires: <strong>{d.expiresAt ? String(d.expiresAt) : "Unknown"}</strong></div>
-                  <div style={{ fontWeight: 800, marginTop: 4 }}>{String(d.daysLabel)}</div>
-                  <div style={{ fontSize: 13, color: "var(--muted)", marginTop: 8 }}>Registrar: {String(d.registrar)}</div>
-                  <div style={{ fontSize: 13, color: "var(--muted)" }}>Source: {String(d.source)}</div>
-                  <div style={{ fontSize: 13, color: "var(--muted)" }}>Last checked: {String(d.lastChecked)}</div>
-                  <div style={{ fontSize: 13, color: "var(--muted)" }}>Last verified: {String(d.lastVerified)}</div>
-                  {Boolean(d.discrepancy) && <div style={{ marginTop: 8, fontSize: 13, fontWeight: 700, color: "var(--warn)" }}>Portfolio {String(d.expiresAt)} ≠ renewal {String(d.renewalExpiresAt)}. Not chosen silently.</div>}
-                  {Boolean(d.lastError) && !d.discrepancy && <div style={{ marginTop: 8, fontSize: 13, color: "var(--warn)" }}>{String(d.lastError)}</div>}
-                </div>
-                <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderTop: "4px solid var(--accent)", borderRadius: 14, boxShadow: "var(--shadow)", padding: 18 }}>
-                  <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: ".06em", color: "var(--muted)" }}>HOSTING</div>
-                  <div style={{ fontWeight: 800, fontSize: 18, marginTop: 4 }}>{String(h.provider)}{h.plan ? ` · ${String(h.plan)}` : ""}</div>
-                  <div style={{ marginTop: 10 }}>Expires: <strong>{h.expiresAt ? String(h.expiresAt) : "Unknown"}</strong></div>
-                  <div style={{ fontWeight: 800, marginTop: 4 }}>{String(h.daysLabel)}</div>
-                  <div style={{ fontSize: 13, color: "var(--muted)", marginTop: 8 }}>Source: {String(h.source)}</div>
-                  <div style={{ fontSize: 13, color: "var(--muted)" }}>Last checked: {String(h.lastChecked)}</div>
-                  <div style={{ fontSize: 13, color: "var(--muted)" }}>Last verified: {String(h.lastVerified)}</div>
-                  {Boolean(h.lastError) && <div style={{ marginTop: 8, fontSize: 13, color: "var(--warn)" }}>{String(h.lastError)}</div>}
-                </div>
+                {card("Domain", String(d.name), d.expiresAt ? String(d.expiresAt) : null, String(d.daysLabel), [`Registrar: ${String(d.registrar)}`, `Source: ${String(d.source)}`])}
+                {card("Hosting", `${String(h.provider)}${h.plan ? ` · ${String(h.plan)}` : ""}`, h.expiresAt ? String(h.expiresAt) : null, String(h.daysLabel), [`Source: ${String(h.source)}`])}
+                {s ? card("SSL", String(s.name || "Certificate"), s.expiresAt ? String(s.expiresAt) : null, String(s.daysLabel), [`Source: ${String(s.source || "TLS check")}`]) : null}
               </>
             );
           })()}
@@ -273,13 +275,16 @@ export function ProblemView() {
           setInc(match);
           return;
         }
-        const siteRes = await api<{ data: { name?: string; message?: string; client?: string; hasProblem?: boolean } }>(`/api/v1/websites/detail?id=${id}`).catch(() => null);
+        const siteRes = await api<{ data: { name?: string; message?: string; client?: string; hasProblem?: boolean; host?: string; url?: string; agentConnected?: boolean } }>(`/api/v1/websites/detail?id=${id}`).catch(() => null);
         if (cancelled) return;
         if (siteRes?.data) {
           setInc({
             id,
             websiteId: id,
             site: siteRes.data.name,
+            host: siteRes.data.host,
+            url: siteRes.data.url,
+            agentConnected: siteRes.data.agentConnected,
             title: siteRes.data.message || "This website needs review",
             meaning: "There is no open incident record. Open the website page for status, or delete the site if plugin setup was not finished.",
             action: "Open the website detail page. If the WordPress agent is not connected, finish plugin setup or delete this site.",
@@ -328,13 +333,19 @@ export function ProblemView() {
     <div style={{ display: "flex", flexDirection: "column", gap: 18, animation: "fadeUp .4s ease" }}>
       <button onClick={() => router.back()} style={{ alignSelf: "flex-start", background: "transparent", border: "none", color: "var(--muted)", font: "700 14px inherit", cursor: "pointer" }}>← Back</button>
       <div style={{ background: kSoft(k), border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: 24 }}>
-        <div style={{ display: "flex", gap: 10, marginBottom: 8 }}>
+        <div style={{ display: "flex", gap: 10, marginBottom: 8, flexWrap: "wrap" }}>
           <span style={{ fontSize: 12, fontWeight: 800, color: kColor(k), background: "var(--surface)", padding: "4px 11px", borderRadius: 20 }}>{String(inc.severity)}</span>
-          <span style={{ fontSize: 13, color: "var(--muted)" }}>{String(inc.site)} · {String(inc.publicId)}</span>
+          <span style={{ fontFamily: "'Space Mono',monospace", fontSize: 12, fontWeight: 700, color: kColor(k), background: "var(--surface)", border: "1px solid var(--border)", padding: "3px 10px", borderRadius: 8 }}>{String(inc.code || inc.category || "UNKNOWN")}</span>
+          <span style={{ fontSize: 13, color: "var(--muted)" }}>{String(inc.host || inc.site)}{inc.host && inc.site && inc.host !== inc.site ? ` · ${String(inc.site)}` : ""} · {String(inc.publicId)}</span>
         </div>
         <h1 data-tour="problem-top" style={{ margin: 0, fontSize: 27, fontWeight: 800, color: kColor(k) }}>{String(inc.title)}</h1>
       </div>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(240px,1fr))", gap: 14 }}>
+      <div data-tour="problem-why" style={{ background: "var(--surface)", border: "1px solid var(--border)", borderLeft: `5px solid ${kColor(k)}`, borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 20 }}>
+        <div style={{ fontSize: 13, fontWeight: 800, color: "var(--muted)", textTransform: "uppercase", letterSpacing: ".04em", marginBottom: 6 }}>Why is this happening?</div>
+        <div style={{ fontSize: 16 }}>{String(inc.cause || inc.meaning || "A monitoring check found a problem that needs review.")}</div>
+        <div style={{ fontSize: 13, color: "var(--muted)", marginTop: 10 }}>Detected signal: <span style={{ fontFamily: "'Space Mono',monospace", fontWeight: 700, color: "var(--text)" }}>{String(inc.code || inc.category || "UNKNOWN")}</span> · full logs under Technical details below.</div>
+      </div>
+      <div data-tour="problem-meaning" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(240px,1fr))", gap: 14 }}>
         <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 14, boxShadow: "var(--shadow)", padding: 18 }}>
           <div style={{ fontSize: 13, fontWeight: 800, color: "var(--muted)", textTransform: "uppercase", marginBottom: 6 }}>What does this mean?</div>
           <div>{String(inc.meaning || "A monitoring check found a problem that needs review.")}</div>
@@ -344,12 +355,12 @@ export function ProblemView() {
           <div style={{ fontWeight: 700 }}>{String(inc.detected)}</div>
         </div>
       </div>
-      <div style={{ background: "var(--ok-soft)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: 20 }}>
+      <div data-tour="problem-action" style={{ background: "var(--ok-soft)", border: "1px solid var(--border)", borderRadius: "var(--radius)", padding: 20 }}>
         <div style={{ fontSize: 13, fontWeight: 800, color: "var(--ok)", textTransform: "uppercase", marginBottom: 6 }}>What should you do?</div>
         <div style={{ fontSize: 16 }}>{String(inc.action || "Review the evidence and assign the right person. The platform does not silently auto-repair production sites.")}</div>
         <div style={{ fontSize: 14, color: "var(--muted)", marginTop: 10 }}>Best handled by: <span style={{ fontWeight: 700, color: "var(--text)" }}>{String(inc.who || "Developer / hosting provider")}</span></div>
       </div>
-      <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 20 }}>
+      <div data-tour="problem-status" style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 20 }}>
         <div style={{ fontSize: 13, fontWeight: 800, color: "var(--muted)", textTransform: "uppercase", marginBottom: 14 }}>Incident status</div>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
           {stages.map((label, i) => (
@@ -366,6 +377,7 @@ export function ProblemView() {
             </>
           )}
           <button onClick={() => router.push(`/websites/${String(inc.websiteId || id)}`)} style={{ padding: "11px 18px", borderRadius: 11, border: "1px solid var(--border)", background: "var(--surface)", font: "700 14px inherit", cursor: "pointer" }}>Open website</button>
+          <WpAdminButton websiteId={String(inc.websiteId || id)} connected={Boolean(inc.agentConnected)} compact />
         </div>
       </div>
       <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 20 }}>

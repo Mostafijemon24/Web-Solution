@@ -1,4 +1,5 @@
-import { NextRequest, NextResponse } from "next/server";
+import { AgentConnectionStatus } from "@prisma/client";
+import { NextRequest } from "next/server";
 import { prisma } from "@/lib/db";
 import { withTenant, HttpError } from "@/lib/http";
 import { assertCan } from "@/lib/rbac";
@@ -42,9 +43,18 @@ export async function GET() {
     await ensureCatalog(tenant.organization.id);
     const rows = await prisma.integration.findMany({ where: { organizationId: tenant.organization.id } });
     const staleMs = 15 * 60 * 1000;
-    const agents = await prisma.websiteConnection.count({
-      where: { website: { organizationId: tenant.organization.id }, lastHeartbeatAt: { gte: new Date(Date.now() - staleMs) } },
-    });
+    const linkedWhere = {
+      website: { organizationId: tenant.organization.id },
+      revokedAt: null,
+      agentStatus: { notIn: [AgentConnectionStatus.AUTH_FAILED, AgentConnectionStatus.DISCONNECTED] },
+      OR: [{ handshakeAt: { not: null } }, { lastHeartbeatAt: { not: null } }],
+    };
+    const [linked, live] = await Promise.all([
+      prisma.websiteConnection.count({ where: linkedWhere }),
+      prisma.websiteConnection.count({
+        where: { website: { organizationId: tenant.organization.id }, lastHeartbeatAt: { gte: new Date(Date.now() - staleMs) } },
+      }),
+    ]);
     const data = [];
     for (const g of rows) {
       let status = g.status || STATUS.NOT_CONFIGURED;
@@ -53,8 +63,12 @@ export async function GET() {
       }
       let detail = g.lastError || "";
       if (g.key === "wp") {
-        status = agents ? STATUS.HEALTHY : STATUS.NOT_CONFIGURED;
-        detail = agents ? `${agents} agent(s) with a recent heartbeat` : "Requires Web Solution Agent";
+        status = live ? STATUS.HEALTHY : linked ? STATUS.CONNECTED : STATUS.NOT_CONFIGURED;
+        detail = live
+          ? `${live} website${live === 1 ? "" : "s"} with a live plugin heartbeat. Connected from Add Website — not a separate login here.`
+          : linked
+            ? `${linked} website${linked === 1 ? "" : "s"} connected. Waiting for the next plugin heartbeat (WP-Cron / site traffic).`
+            : "Install the plugin on a site from Add Website. This card is not a separate WordPress login.";
       } else if (!detail) {
         if (status === STATUS.HEALTHY) detail = "Last API verification succeeded.";
         else if (status === STATUS.CONNECTED) detail = "Connected. Run a test or select a property to finish.";
@@ -68,7 +82,7 @@ export async function GET() {
         name: g.name,
         kind: g.kind,
         status,
-        statusLabel: g.key === "wp" ? (agents ? "Connected" : "Not Configured") : publicStatusLabel(status),
+        statusLabel: g.key === "wp" ? (linked || live ? "Connected" : "Not Configured") : publicStatusLabel(status),
         detail,
         lastTestAt: g.lastTestAt,
         lastVerifiedAt: g.lastVerifiedAt,
@@ -125,6 +139,12 @@ export async function POST(req: NextRequest) {
     const org = tenant.organization.id;
 
     if (body.action === "disconnect") {
+      if (row.key === "wp") {
+        return {
+          ok: false,
+          message: "WordPress Agent is connected per website, not here. Open the website and revoke the token to disconnect it.",
+        };
+      }
       await clearCreds(org, row.key);
       return { ok: true, message: `${row.name} disconnected` };
     }
@@ -187,7 +207,34 @@ export async function POST(req: NextRequest) {
       return { ok: true, redirect: googleAuthUrl(org, row.key) };
     }
     if (row.key === "wp") {
-      return { ok: false, message: "Install the Web Solution Agent on a WordPress site, then use Test Connection on the website." };
+      const staleMs = 15 * 60 * 1000;
+      const linked = await prisma.websiteConnection.count({
+        where: {
+          website: { organizationId: org },
+          revokedAt: null,
+          agentStatus: { notIn: [AgentConnectionStatus.AUTH_FAILED, AgentConnectionStatus.DISCONNECTED] },
+          OR: [{ handshakeAt: { not: null } }, { lastHeartbeatAt: { not: null } }],
+        },
+      });
+      const live = await prisma.websiteConnection.count({
+        where: { website: { organizationId: org }, lastHeartbeatAt: { gte: new Date(Date.now() - staleMs) } },
+      });
+      if (live || linked) {
+        await prisma.integration.update({
+          where: { id: row.id },
+          data: { status: live ? STATUS.HEALTHY : STATUS.CONNECTED, lastTestAt: new Date(), lastVerifiedAt: live ? new Date() : undefined, lastError: null },
+        });
+        return {
+          ok: true,
+          message: live
+            ? `${live} WordPress agent${live === 1 ? "" : "s"} with a recent heartbeat.`
+            : `${linked} WordPress agent${linked === 1 ? "" : "s"} connected. Last heartbeat is older than 15 minutes — open the WordPress site so WP-Cron can ping, or click Send handshake now in the plugin.`,
+        };
+      }
+      return {
+        ok: false,
+        message: "No WordPress agent handshake yet. Add a website, install the plugin, save Site ID / token / ingest URL, then use Test Connection on that website.",
+      };
     }
     throw new HttpError(400, "This integration has no adapter");
   });

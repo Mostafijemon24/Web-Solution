@@ -1,3 +1,4 @@
+import { Role } from "@prisma/client";
 import { NextRequest } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/db";
@@ -11,7 +12,30 @@ import { env } from "@/lib/env";
 
 export async function GET() {
   return withTenant(async (tenant) => {
-    const user = await prisma.user.findUnique({ where: { id: tenant.user.id } });
+    const profile = await prisma.user.findUnique({
+      where: { id: tenant.user.id },
+      select: {
+        id: true,
+        email: true,
+        emailVerifiedAt: true,
+        pendingEmail: true,
+        provider: true,
+        name: true,
+        displayName: true,
+        bio: true,
+        jobTitle: true,
+        phone: true,
+        country: true,
+        timezone: true,
+        language: true,
+        personalWebsite: true,
+        photoPath: true,
+        twoFactorEnabled: true,
+        lastPasswordChangeAt: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+    });
     const sessions = await prisma.session.findMany({
       where: { userId: tenant.user.id, revokedAt: null, expiresAt: { gt: new Date() } },
       orderBy: { lastActiveAt: "desc" },
@@ -24,7 +48,7 @@ export async function GET() {
     const session = await getSessionUser();
     return {
       data: {
-        profile: user,
+        profile,
         sessions: sessions.map((s) => ({
           id: s.id,
           device: s.device,
@@ -59,7 +83,7 @@ export async function PATCH(req: NextRequest) {
         language: z.string().optional(),
         personalWebsite: z.string().optional(),
         theme: z.string().optional(),
-        roleView: z.string().optional(),
+        roleView: z.enum(["admin", "client"]).optional(),
       })
       .parse(await req.json());
     await prisma.user.update({
@@ -76,6 +100,9 @@ export async function PATCH(req: NextRequest) {
         personalWebsite: body.personalWebsite,
       },
     });
+    if (body.roleView === "admin" && tenant.membership.role === Role.VIEWER) {
+      throw new HttpError(403, "Clients cannot switch into Admin.");
+    }
     if (body.theme || body.roleView) {
       await prisma.userPreference.upsert({
         where: { userId: tenant.user.id },
@@ -138,7 +165,7 @@ export async function POST(req: NextRequest) {
       await prisma.user.update({ where: { id: tenant.user.id }, data: { twoFactorSecretEnc: encryptSecret(secret) } });
       const otpauth = authenticator.keyuri(tenant.user.email, "Web Solution", secret);
       const qr = await QRCode.toDataURL(otpauth);
-      return { secret, qr };
+      return { qr };
     }
     if (action === "2fa-confirm") {
       const { authenticator } = await import("otplib");

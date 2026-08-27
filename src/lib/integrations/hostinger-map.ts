@@ -121,3 +121,29 @@ export function dataSourceLabel(source: string | null | undefined): string {
 export function isLiveApiSource(source: string | null | undefined): boolean {
   return source === "HOSTINGER_API" || source === "RDAP" || source === "API";
 }
+
+/** Presentation only. Does not change expiration dates or Hostinger mapping. */
+export function hostingUiState(h?: {
+  status?: string | null;
+  lastError?: string | null;
+  expiresAt?: Date | null;
+} | null): { label: string; k: string; dated: boolean } {
+  if (!h) return { label: "Not Configured", k: "gray", dated: false };
+  const status = (h.status || "").toUpperCase().replace(/[-\s]/g, "_");
+  const err = (h.lastError || "").toUpperCase().replace(/[-\s]/g, "_");
+  if (status === "UNMAPPED") return { label: "Needs Mapping", k: "warn", dated: false };
+  if (status === "AUTH_REQUIRED" || status === "REAUTH") return { label: "Auth Required", k: "gray", dated: false };
+  if (status === "FORBIDDEN") return { label: "Forbidden", k: "gray", dated: false };
+  if (status === "RATE_LIMITED") return { label: "Rate Limited", k: "gray", dated: false };
+  if (status === "PROVIDER_TIMEOUT" || status === "TIMEOUT") return { label: "Provider Timeout", k: "gray", dated: false };
+  if (status === "PROVIDER_ERROR") return { label: "Provider Error", k: "gray", dated: false };
+  if (status === "NOT_CONFIGURED") return { label: "Not Configured", k: "gray", dated: false };
+  if (h.expiresAt) return { label: "dated", k: "ok", dated: true };
+  if (err.includes("AUTH_REQUIRED") || err.includes("REAUTH")) return { label: "Auth Required", k: "gray", dated: false };
+  if (err.includes("FORBIDDEN")) return { label: "Forbidden", k: "gray", dated: false };
+  if (err.includes("RATE_LIMITED")) return { label: "Rate Limited", k: "gray", dated: false };
+  if (err.includes("TIMEOUT")) return { label: "Provider Timeout", k: "gray", dated: false };
+  if (err.includes("PROVIDER_ERROR")) return { label: "Provider Error", k: "gray", dated: false };
+  if (status === "UNKNOWN" || !status) return { label: "Unknown", k: "gray", dated: false };
+  return { label: "Unknown", k: "gray", dated: false };
+}

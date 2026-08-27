@@ -7,16 +7,24 @@ import { markNotificationsRead } from "@/lib/notifications/engine";
 export async function GET(req: NextRequest) {
   return withTenant(async (tenant) => {
     const filter = new URL(req.url).searchParams.get("filter") || "All";
-    const rows = await prisma.notification.findMany({
-      where: {
-        organizationId: tenant.organization.id,
-        userId: tenant.user.id,
-        ...(filter !== "All" ? { category: filter } : {}),
-      },
-      orderBy: { createdAt: "desc" },
-      take: 80,
-    });
-    return { data: rows.map((n) => ({ ...presentNotif(n), id: n.id, read: n.read, href: n.href, time: timeAgo(n.createdAt) })) };
+    const scope = { organizationId: tenant.organization.id, userId: tenant.user.id };
+    const where = {
+      ...scope,
+      ...(filter === "Unread" ? { read: false } : {}),
+      ...(filter === "Critical" || filter === "Warning" || filter === "Resolved" ? { category: filter } : {}),
+    };
+    const [rows, unreadCount] = await Promise.all([
+      prisma.notification.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        take: 80,
+      }),
+      prisma.notification.count({ where: { ...scope, read: false } }),
+    ]);
+    return {
+      data: rows.map((n) => ({ ...presentNotif(n), id: n.id, read: n.read, href: n.href, time: timeAgo(n.createdAt) })),
+      unreadCount,
+    };
   });
 }
 

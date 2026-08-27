@@ -28,11 +28,13 @@ export async function verifyWebsiteConnection(websiteId: string): Promise<Verify
   const probe = await probeUrl(site.url);
   const externalOk = probe.status >= 200 && probe.status < 400 && !probe.error;
   const agentFresh = conn.lastHeartbeatAt && Date.now() - conn.lastHeartbeatAt.getTime() < 15 * 60 * 1000;
-  const handshakeOk = Boolean(conn.handshakeAt) && conn.agentStatus !== AgentConnectionStatus.AUTH_FAILED;
+  const handshakeOk =
+    (Boolean(conn.handshakeAt) || Boolean(conn.lastHeartbeatAt)) && conn.agentStatus !== AgentConnectionStatus.AUTH_FAILED;
   const hostMatch =
     !conn.handshakeAt ||
     expectedHostOf(site.url) === expectedHostOf(site.expectedHost ? `https://${site.expectedHost}` : site.url);
-  const authOk = Boolean(conn.handshakeAt) && !conn.revokedAt && conn.agentStatus !== AgentConnectionStatus.AUTH_FAILED;
+  const authOk =
+    (Boolean(conn.handshakeAt) || Boolean(conn.lastHeartbeatAt)) && !conn.revokedAt && conn.agentStatus !== AgentConnectionStatus.AUTH_FAILED;
   const checks = {
     external: {
       ok: externalOk,

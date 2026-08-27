@@ -55,6 +55,7 @@ type AgentBody = {
   malware?: { finding: string; detail: string; confidence?: string; path?: string; indicator?: string }[];
   malwareScan?: { status: string; filesScanned?: number; threats?: number; samples?: { path: string; content?: string }[] };
   backups?: { kind: string; success: boolean; takenAt: string; provider?: string; sizeBytes?: number }[];
+  ticket?: string;
   cron?: unknown;
   db?: unknown;
   errors?: unknown;
@@ -79,12 +80,37 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    if (body.kind === "login-redeem") {
+      const ticket = String(body.ticket || "");
+      if (!ticket) throw new HttpError(400, "Missing login ticket");
+      const hash = sha256(ticket);
+      const rows = await prisma.agentEvent.findMany({
+        where: { websiteId: conn.websiteId, kind: "login-ticket", createdAt: { gte: new Date(Date.now() - 3 * 60 * 1000) } },
+        orderBy: { createdAt: "desc" },
+        take: 20,
+      });
+      const match = rows.find((e) => {
+        const p = e.payload as { hash?: string; exp?: number; used?: boolean };
+        return p.hash === hash && !p.used && typeof p.exp === "number" && p.exp > Date.now();
+      });
+      if (!match) throw new HttpError(401, "Login link expired or already used");
+      await prisma.agentEvent.update({
+        where: { id: match.id },
+        data: { payload: { ...(match.payload as object), used: true } },
+      });
+      await prisma.websiteConnection.update({
+        where: { id: conn.id },
+        data: { lastHeartbeatAt: new Date(), lastError: null, agentStatus: AgentConnectionStatus.CONNECTED },
+      });
+      return json({ ok: true, login: true });
+    }
+
     const handshake = body.kind === "handshake" || body.kind === "heartbeat" || body.heartbeat;
     await prisma.websiteConnection.update({
       where: { id: conn.id },
       data: {
         lastHeartbeatAt: new Date(),
-        handshakeAt: conn.handshakeAt ?? (body.kind === "handshake" ? new Date() : conn.handshakeAt),
+        handshakeAt: conn.handshakeAt ?? new Date(),
         pluginVersion: body.pluginVersion,
         wpVersion: body.wpVersion,
         phpVersion: body.phpVersion,

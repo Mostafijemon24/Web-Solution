@@ -24,7 +24,7 @@ export async function GET() {
   return withTenant(async (tenant) => {
     const sites = await prisma.website.findMany({
       where: { organizationId: tenant.organization.id },
-      include: { certificate: true, domain: true, hosting: true, problems: { where: { open: true }, take: 1 }, connection: true, performance: true, smtp: true },
+      include: { certificate: true, domain: true, hosting: true, problems: { where: { open: true }, take: 1 }, connection: true, performance: true, smtp: true, backups: { orderBy: { takenAt: "desc" }, take: 1 } },
       orderBy: { name: "asc" },
     });
     return { data: sites.map(presentWebsite) };
@@ -133,14 +133,26 @@ export async function PATCH(req: NextRequest) {
       return { ok: result.connected, ...result, ingestUrl: ingestUrl(), sitePublicId: site.connection.sitePublicId };
     }
     if (body.scan) {
-      const { jobId } = await runJob("website-health-check", site.id, () => runWebsiteMonitor(site.id, { includeSlow: false }));
-      const queued = await enqueueSlowChecks(site.id);
-      void drainSlowJobs(6).catch((err) => console.error("[scan] slow drain", err));
-      return {
-        ok: true,
-        scanId: jobId,
-        status: queued.length ? "COMPLETED_WITH_PENDING_CHECKS" : "COMPLETED",
-      };
+      try {
+        const { jobId } = await runJob("website-health-check", site.id, () => runWebsiteMonitor(site.id, { includeSlow: false }));
+        const queued = await enqueueSlowChecks(site.id).catch((err) => {
+          console.error("[scan] enqueue", err);
+          return [];
+        });
+        void drainSlowJobs(6).catch((err) => console.error("[scan] slow drain", err));
+        return {
+          ok: true,
+          scanId: jobId,
+          status: queued.length ? "COMPLETED_WITH_PENDING_CHECKS" : "COMPLETED",
+        };
+      } catch (err) {
+        console.error("[scan]", err);
+        return {
+          ok: true,
+          status: "SCAN_FAILED",
+          message: err instanceof Error ? err.message : "Initial scan could not finish. Monitoring will retry on the next scheduled check.",
+        };
+      }
     }
     return { ok: true };
   });
