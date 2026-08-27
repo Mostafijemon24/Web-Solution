@@ -13,6 +13,7 @@ export type ShellData = {
   roleView: string;
   canChangePlan?: boolean;
   canCreateWebsite?: boolean;
+  canManageReports?: boolean;
   setUnreadCount?: (n: number) => void;
 };
 

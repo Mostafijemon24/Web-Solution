@@ -4,6 +4,7 @@ import { env } from "../env";
 import { sendAlertEmail } from "../email/templates";
 import { smtpPublicStatus } from "../integrations/smtp";
 import { STATUS } from "../integrations/secrets";
+import { dismissWhere, markReadWhere } from "./actions";
 
 const DEDUPE_MS = 30 * 60 * 1000;
 
@@ -104,10 +105,17 @@ export async function notifyOrg(opts: {
   return { deduped: false };
 }
 
-export async function markNotificationsRead(userId: string, ids?: string[]) {
+export async function markNotificationsRead(userId: string, organizationId: string, ids?: string[]) {
   await prisma.notification.updateMany({
-    where: { userId, ...(ids ? { id: { in: ids } } : {}) },
+    where: markReadWhere(organizationId, userId, ids),
     data: { read: true },
+  });
+}
+
+export async function dismissNotifications(userId: string, organizationId: string, ids?: string[]) {
+  await prisma.notification.updateMany({
+    where: dismissWhere(organizationId, userId, ids),
+    data: { dismissedAt: new Date(), read: true },
   });
 }
 

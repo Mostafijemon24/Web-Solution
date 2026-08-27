@@ -196,6 +196,7 @@ model User {
   tourProgress      TourProgress[]
   notifications     Notification[]
   reportsRequested  Report[]
+  reportSchedules   ReportSchedule[]
 }
 
 model Session {
@@ -289,6 +290,7 @@ model Organization {
   invoices            Invoice[]
   auditLogs           AuditLog[]
   reports             Report[]
+  reportSchedules     ReportSchedule[]
   healthWeights       HealthWeightConfig?
   bruteForceConfig    BruteForceConfig?
   monitorConfig       OrgMonitorConfig?
@@ -857,6 +859,7 @@ model Notification {
   severity       Severity @default(INFO)
   read           Boolean  @default(false)
   href           String?
+  dismissedAt    DateTime?
   createdAt      DateTime @default(now())
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -864,6 +867,7 @@ model Notification {
 
   @@index([organizationId, createdAt])
   @@index([userId, read])
+  @@index([userId, dismissedAt])
 }
 
 model NotificationRule {
@@ -942,6 +946,36 @@ model Report {
   requestedBy  User?        @relation(fields: [requestedById], references: [id], onDelete: SetNull)
 
   @@index([organizationId, createdAt])
+}
+
+/// Organization-scoped scheduled report emails. Deliveries are recorded in EmailLog.
+model ReportSchedule {
+  id                 String    @id @default(cuid())
+  organizationId     String
+  createdById        String?
+  reportType         String
+  frequency          String
+  hour               Int
+  minute             Int       @default(0)
+  weekday            Int?
+  intervalDays       Int?
+  timezone           String    @default("UTC")
+  recipients         String[]
+  enabled            Boolean   @default(true)
+  nextRunAt          DateTime?
+  lastRunAt          DateTime?
+  lastStatus         String?
+  lastError          String?
+  lastOccurrenceKey  String?
+  retryCount         Int       @default(0)
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User?        @relation(fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, enabled])
+  @@index([enabled, nextRunAt])
 }
 
 model TourProgress {

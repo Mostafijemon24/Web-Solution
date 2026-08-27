@@ -13,48 +13,117 @@ export function NotificationsView() {
   const [filter, setFilter] = useState("All");
   const [rows, setRows] = useState<{ id: string; title: string; site: string; category: string; time: string; k: string; glyph: string; read?: boolean; href?: string }[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [counts, setCounts] = useState<Record<string, number>>({});
+  const [confirm, setConfirm] = useState<"read-all" | "dismiss-all" | null>(null);
+  const [busy, setBusy] = useState(false);
+  async function reload(nextFilter = filter) {
+    const r = await api<{ data: typeof rows; unreadCount?: number; counts?: Record<string, number> }>(`/api/v1/notifications?filter=${encodeURIComponent(nextFilter)}`);
+    setRows(r.data);
+    if (typeof r.unreadCount === "number") {
+      setUnreadCount(r.unreadCount);
+      shell?.setUnreadCount?.(r.unreadCount);
+    }
+    if (r.counts) setCounts(r.counts);
+  }
   useEffect(() => {
-    api<{ data: typeof rows; unreadCount?: number }>(`/api/v1/notifications?filter=${encodeURIComponent(filter)}`).then((r) => {
-      setRows(r.data);
-      if (typeof r.unreadCount === "number") setUnreadCount(r.unreadCount);
-    });
+    reload(filter).catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filter]);
+  async function runAction(action: "read" | "read-all" | "dismiss" | "dismiss-all", ids?: string[]) {
+    setBusy(true);
+    try {
+      const r = await api<{ unreadCount?: number }>("/api/v1/notifications", { method: "POST", body: JSON.stringify({ action, ids }) });
+      if (typeof r.unreadCount === "number") {
+        setUnreadCount(r.unreadCount);
+        shell?.setUnreadCount?.(r.unreadCount);
+      }
+      setConfirm(null);
+      await reload();
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 18, animation: "fadeUp .4s ease" }}>
       <PageHead
         tour="notifications-top"
         title="Notification Center"
-        sub={`${unreadCount.toLocaleString()} unread. The top-bar badge is unread only — this list shows the latest 80 matching the selected filter. History is kept.`}
+        sub={`${unreadCount.toLocaleString()} unread across this workspace. Showing the latest 80 matching the selected filter. Older notification history is retained.`}
       />
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-        {["All", "Unread", "Critical", "Warning", "Resolved"].map((f) => (
-          <button key={f} onClick={() => setFilter(f)} style={chip(filter === f)}>{f}</button>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        {(["All", "Unread", "Critical", "Warning", "Resolved"] as const).map((f) => (
+          <button key={f} onClick={() => setFilter(f)} style={chip(filter === f)}>
+            {f}{typeof counts[f] === "number" ? ` (${counts[f].toLocaleString()})` : ""}
+          </button>
         ))}
+        <span style={{ marginLeft: "auto", display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <button disabled={busy || unreadCount === 0} onClick={() => setConfirm("read-all")} style={{ padding: "8px 13px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--surface)", color: "var(--text)", font: "700 13px inherit", cursor: unreadCount === 0 ? "default" : "pointer" }}>Mark all as read</button>
+          <button disabled={busy} onClick={() => setConfirm("dismiss-all")} style={{ padding: "8px 13px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--surface)", color: "var(--text)", font: "700 13px inherit", cursor: "pointer" }}>Clear / Archive</button>
+        </span>
       </div>
+      {confirm && (
+        <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: 14, boxShadow: "var(--shadow)", padding: 18 }}>
+          <div style={{ fontWeight: 800, fontSize: 16 }}>
+            {confirm === "read-all"
+              ? `Mark all ${unreadCount.toLocaleString()} unread notifications as read?`
+              : "Archive all notifications in this workspace?"}
+          </div>
+          <p style={{ margin: "8px 0 14px", color: "var(--muted)", fontSize: 14 }}>
+            {confirm === "read-all"
+              ? "History stays. The unread badge will drop to 0."
+              : "This hides them from the list. Records are not deleted."}
+          </p>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button disabled={busy} onClick={() => setConfirm(null)} style={{ padding: "9px 14px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--surface)", font: "700 13px inherit", cursor: "pointer" }}>Cancel</button>
+            <button
+              disabled={busy}
+              onClick={() => runAction(confirm)}
+              style={{ padding: "9px 14px", borderRadius: 10, border: "none", background: "var(--accent)", color: "#fff", font: "700 13px inherit", cursor: "pointer" }}
+            >
+              {confirm === "read-all" ? "Mark all as read" : "Archive"}
+            </button>
+          </div>
+        </div>
+      )}
+      <p style={{ margin: 0, fontSize: 12, color: "var(--muted)" }}>Showing latest 80. Older notification history is retained.</p>
       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
         {rows.length === 0 && <div style={{ color: "var(--muted)" }}>No notifications in this filter.</div>}
         {rows.map((n) => (
-          <button
+          <div
             key={n.id}
-            onClick={async () => {
-              if (n.id) await api("/api/v1/notifications", { method: "POST", body: JSON.stringify({ ids: [n.id] }) });
-              if (n.href) router.push(n.href);
-              setRows((prev) => prev.map((row) => (row.id === n.id ? { ...row, read: true } : row)));
-              setUnreadCount((c) => {
-                const next = n.read ? c : Math.max(0, c - 1);
-                shell?.setUnreadCount?.(next);
-                return next;
-              });
-            }}
-            style={{ background: "var(--surface)", border: "1px solid var(--border)", borderLeft: `4px solid ${kColor(n.k)}`, borderRadius: 13, boxShadow: "var(--shadow)", padding: "15px 18px", display: "flex", alignItems: "center", gap: 14, textAlign: "left", color: "var(--text)", cursor: "pointer", opacity: n.read ? 0.72 : 1 }}
+            style={{ background: "var(--surface)", border: "1px solid var(--border)", borderLeft: `4px solid ${kColor(n.k)}`, borderRadius: 13, boxShadow: "var(--shadow)", padding: "15px 18px", display: "flex", alignItems: "center", gap: 14, color: "var(--text)", opacity: n.read ? 0.72 : 1 }}
           >
-            <span style={{ width: 36, height: 36, flexShrink: 0, borderRadius: 10, background: kSoft(n.k), color: kColor(n.k), display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 800 }}>{n.glyph}</span>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 15, fontWeight: 700 }}>{n.title}{n.read ? "" : " · Unread"}</div>
-              <div style={{ fontSize: 13, color: "var(--muted)" }}>{n.site} · {n.category}</div>
-            </div>
-            <span style={{ fontSize: 12, color: "var(--muted)", flexShrink: 0 }}>{n.time}</span>
-          </button>
+            <button
+              onClick={async () => {
+                if (n.id && !n.read) await runAction("read", [n.id]);
+                if (n.href) router.push(n.href);
+              }}
+              style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 14, textAlign: "left", background: "transparent", border: "none", color: "inherit", cursor: "pointer", padding: 0 }}
+            >
+              <span style={{ width: 36, height: 36, flexShrink: 0, borderRadius: 10, background: kSoft(n.k), color: kColor(n.k), display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 800 }}>{n.glyph}</span>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 15, fontWeight: 700 }}>{n.title}{n.read ? "" : " · Unread"}</div>
+                <div style={{ fontSize: 13, color: "var(--muted)" }}>{n.site} · {n.category}</div>
+              </div>
+              <span style={{ fontSize: 12, color: "var(--muted)", flexShrink: 0 }}>{n.time}</span>
+            </button>
+            {!n.read && (
+              <button
+                disabled={busy}
+                onClick={() => runAction("read", [n.id])}
+                style={{ padding: "7px 11px", borderRadius: 9, border: "1px solid var(--border)", background: "var(--surface)", font: "700 12px inherit", cursor: "pointer", flexShrink: 0 }}
+              >
+                Mark as read
+              </button>
+            )}
+            <button
+              disabled={busy}
+              onClick={() => runAction("dismiss", [n.id])}
+              style={{ padding: "7px 11px", borderRadius: 9, border: "1px solid var(--border)", background: "var(--surface)", font: "700 12px inherit", cursor: "pointer", flexShrink: 0 }}
+            >
+              Archive
+            </button>
+          </div>
         ))}
       </div>
     </div>

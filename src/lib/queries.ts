@@ -42,7 +42,7 @@ export async function loadShell(tenant: TenantContext) {
     include: { organization: { include: { subscription: { include: { plan: true } } } } },
   });
   const unread = await prisma.notification.count({
-    where: { userId: tenant.user.id, organizationId: tenant.organization.id, read: false },
+    where: { userId: tenant.user.id, organizationId: tenant.organization.id, read: false, dismissedAt: null },
   });
   const attn = await prisma.website.count({
     where: {
@@ -91,6 +91,7 @@ export async function loadShell(tenant: TenantContext) {
     isAdmin: tenant.membership.role !== Role.VIEWER,
     canChangePlan: can(tenant, "org", "billing"),
     canCreateWebsite: can(tenant, "websites", "create"),
+    canManageReports: can(tenant, "reports", "generate"),
     theme: pref?.theme || "light",
     roleView: tenant.membership.role === Role.VIEWER ? "client" : pref?.roleView || "admin",
     googleOAuth: Boolean(process.env.GOOGLE_CLIENT_ID),
@@ -141,7 +142,7 @@ export async function loadDashboard(tenant: TenantContext) {
     take: 8,
   });
   const notifications = await prisma.notification.findMany({
-    where: { organizationId: tenant.organization.id, userId: tenant.user.id },
+    where: { organizationId: tenant.organization.id, userId: tenant.user.id, dismissedAt: null },
     orderBy: { createdAt: "desc" },
     take: 8,
   });

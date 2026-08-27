@@ -3,11 +3,13 @@ import { drainSlowJobs, runAllMonitors, runSlowMonitors, markStaleAgents, runHos
 import { prisma } from "../lib/db";
 import { sendAlertEmail } from "../lib/email/templates";
 import cron from "node-cron";
-import { runJob } from "../lib/monitoring/jobs";
+import { runExclusiveJob, runJob } from "../lib/monitoring/jobs";
 import { beat, runIntegrationSyncs } from "../lib/integrations/sync";
 import { runHostingerDomainSync, runHostingerSubscriptionSync } from "../lib/integrations/hostinger-sync";
 import { smtpPublicStatus } from "../lib/integrations/smtp";
 import { STATUS } from "../lib/integrations/secrets";
+import { processDueReportSchedules } from "../lib/reports/runner";
+import { REPORT_JOB_KIND } from "../lib/reports/idempotency";
 
 async function tick() {
   console.info("[worker] monitor tick", new Date().toISOString());
@@ -26,6 +28,14 @@ async function slowTick() {
 async function dailyDigest() {
   const orgs = await prisma.organization.findMany({ select: { id: true, name: true } });
   for (const org of orgs) {
+    const hasEnabledReportSchedule = await prisma.reportSchedule.count({
+      where: { organizationId: org.id, enabled: true },
+    });
+    if (hasEnabledReportSchedule) {
+      console.info("[worker] daily digest skipped — enabled report schedule owns delivery for", org.name);
+      continue;
+    }
+    try {
     const smtp = await smtpPublicStatus(org.id);
     if (smtp !== STATUS.CONNECTED && smtp !== STATUS.HEALTHY) {
       console.info("[worker] daily digest skipped — SMTP not verified for", org.name);
@@ -50,6 +60,9 @@ async function dailyDigest() {
       href: `${env().APP_URL}/dashboard`,
       color: "#0479c2",
     });
+    } catch (err) {
+      console.error("[worker] daily digest failed for", org.name, err instanceof Error ? err.message : err);
+    }
   }
 }
 
@@ -86,6 +99,11 @@ async function main() {
   });
   cron.schedule("0 7 * * *", () => {
     dailyDigest().catch((err) => console.error("[worker] digest failed", err));
+  });
+  cron.schedule("*/5 * * * *", () => {
+    runExclusiveJob(REPORT_JOB_KIND, null, () => processDueReportSchedules()).catch((err) =>
+      console.error("[worker] report-email", err),
+    );
   });
 }
 

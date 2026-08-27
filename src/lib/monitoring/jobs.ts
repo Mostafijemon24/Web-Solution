@@ -75,6 +75,19 @@ export async function finishJob(id: string, started: number, error?: string) {
   });
 }
 
+export async function runExclusiveJob<T>(kind: string, websiteId: string | null, fn: () => Promise<T>) {
+  const existing = await prisma.monitorJob.findFirst({
+    where: {
+      kind,
+      websiteId: websiteId || undefined,
+      status: JobStatus.RUNNING,
+      startedAt: { gte: new Date(Date.now() - 12 * 60 * 1000) },
+    },
+  });
+  if (existing) return { skipped: true as const, jobId: existing.id };
+  return runJob(kind, websiteId, fn);
+}
+
 export async function lastJob(kind: string, websiteId?: string) {
   return prisma.monitorJob.findFirst({
     where: { kind, ...(websiteId ? { websiteId } : {}) },

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { api } from "@/lib/client";
 import { inputStyle, kColor, kSoft, labelStyle, tabStyle } from "@/lib/ui";
 import { PageHead } from "@/components/ui/Bits";
+import { useShell } from "@/components/layout/shell-context";
 
 function EmailConfigNotice() {
   const [state, setState] = useState<{ configured?: boolean; verified?: boolean } | null>(null);
@@ -369,6 +370,251 @@ export function IntegrationsView() {
   );
 }
 
+type ReportScheduleRow = {
+  id: string;
+  reportType: string;
+  reportLabel: string;
+  frequency: string;
+  hour: number;
+  minute: number;
+  weekday: number | null;
+  intervalDays: number | null;
+  timezone: string;
+  recipients: string[];
+  enabled: boolean;
+  status: string;
+  frequencyLabel: string;
+  nextDelivery: string | null;
+  lastSent: string | null;
+  lastStatus: string | null;
+  lastError: string | null;
+};
+
+type DeliveryData = {
+  canManage: boolean;
+  timezone: string;
+  timezones: string[];
+  accountEmail: string;
+  ownerEmail: string | null;
+  organizationEmail: string | null;
+  schedules: ReportScheduleRow[];
+  recent: { id: string; recipient: string; type: string; status: string; sentAt: string | null; provider: string | null; error: string | null; createdAt: string }[];
+};
+
+function EmailReportsPanel() {
+  const shell = useShell();
+  const [data, setData] = useState<DeliveryData | null>(null);
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState("");
+  const [editing, setEditing] = useState<string | "new" | null>(null);
+  const [form, setForm] = useState({
+    reportType: "full",
+    frequency: "DAILY",
+    hour: 8,
+    minute: 0,
+    weekday: 1,
+    intervalDays: 7,
+    timezone: "UTC",
+    recipients: "",
+  });
+  const canManage = Boolean(data?.canManage && shell?.roleView === "admin");
+  async function reload() {
+    const r = await api<{ data: DeliveryData }>("/api/v1/reports/delivery");
+    setData(r.data);
+    return r.data;
+  }
+  useEffect(() => {
+    reload()
+      .then((d) => {
+        setForm((f) => ({ ...f, timezone: d.timezone, recipients: d.accountEmail }));
+      })
+      .catch(() => undefined);
+  }, []);
+  function startEdit(s?: ReportScheduleRow) {
+    if (!s) {
+      setForm({
+        reportType: "full",
+        frequency: "DAILY",
+        hour: 8,
+        minute: 0,
+        weekday: 1,
+        intervalDays: 7,
+        timezone: data?.timezone || "UTC",
+        recipients: [data?.accountEmail, data?.ownerEmail].filter(Boolean).join(", "),
+      });
+      setEditing("new");
+      return;
+    }
+    setForm({
+      reportType: s.reportType,
+      frequency: s.frequency,
+      hour: s.hour,
+      minute: s.minute,
+      weekday: s.weekday ?? 1,
+      intervalDays: s.intervalDays ?? 7,
+      timezone: s.timezone,
+      recipients: s.recipients.join(", "),
+    });
+    setEditing(s.id);
+  }
+  async function save() {
+    setBusy("save");
+    setMsg("");
+    try {
+      const payload = { ...form, hour: Number(form.hour), minute: Number(form.minute), weekday: Number(form.weekday), intervalDays: Number(form.intervalDays) };
+      if (editing === "new") await api("/api/v1/reports/delivery", { method: "POST", body: JSON.stringify(payload) });
+      else if (editing) await api(`/api/v1/reports/delivery/${editing}`, { method: "PATCH", body: JSON.stringify(payload) });
+      setEditing(null);
+      await reload();
+      setMsg("Schedule saved.");
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Could not save schedule");
+    } finally {
+      setBusy("");
+    }
+  }
+  async function sendNow(scheduleId: string) {
+    setBusy(`send-${scheduleId}`);
+    setMsg("");
+    try {
+      const r = await api<{ ok?: boolean; provider?: string }>("/api/v1/reports/send", { method: "POST", body: JSON.stringify({ scheduleId }) });
+      setMsg(r.provider ? `Accepted by ${r.provider}. Delivery is recorded as SENT when the provider accepts the message.` : "Report sent.");
+      await reload();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Send failed");
+    } finally {
+      setBusy("");
+    }
+  }
+  async function setEnabled(id: string, enabled: boolean) {
+    setBusy(`en-${id}`);
+    try {
+      await api(`/api/v1/reports/delivery/${id}`, { method: "PATCH", body: JSON.stringify({ enabled }) });
+      await reload();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Update failed");
+    } finally {
+      setBusy("");
+    }
+  }
+  if (!data) return <div style={{ color: "var(--muted)" }}>Loading email reports…</div>;
+  const zones = Array.from(new Set([...(data.timezones || []), data.timezone, form.timezone].filter(Boolean)));
+  return (
+    <div style={{ background: "var(--surface)", border: "1px solid var(--border)", borderRadius: "var(--radius)", boxShadow: "var(--shadow)", padding: 22 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap", alignItems: "flex-start" }}>
+        <div>
+          <h2 style={{ margin: 0, fontSize: 18, fontWeight: 800 }}>Email Reports</h2>
+          <p style={{ margin: "6px 0 0", color: "var(--muted)", fontSize: 14 }}>Scheduled delivery uses the workspace mail transport. Timezone is explicit — never assumed UTC unless selected.</p>
+        </div>
+        {canManage && !editing && (
+          <button onClick={() => startEdit()} style={{ padding: "9px 14px", borderRadius: 10, border: "none", background: "var(--accent)", color: "#fff", font: "700 13px inherit", cursor: "pointer" }}>Add schedule</button>
+        )}
+      </div>
+      {msg && <div style={{ marginTop: 12, background: "var(--accent-soft)", color: "var(--accent)", padding: 10, borderRadius: 10, fontWeight: 700, fontSize: 13 }}>{msg}</div>}
+      {!data.canManage && <p style={{ fontSize: 13, color: "var(--muted)" }}>You can view delivery status. Changing schedules requires Owner, Admin, Developer, or Support.</p>}
+      {data.canManage && shell?.roleView !== "admin" && (
+        <p style={{ fontSize: 13, color: "var(--muted)" }}>Admin actions are hidden in client view. Switch to Admin view to manage email reports. Your real permissions are unchanged.</p>
+      )}
+      <div style={{ display: "flex", flexDirection: "column", gap: 14, marginTop: 16 }}>
+        {data.schedules.length === 0 && <div style={{ color: "var(--muted)" }}>No email report schedule yet.</div>}
+        {data.schedules.map((s) => (
+          <div key={s.id} style={{ border: "1px solid var(--border)", borderRadius: 12, padding: 16 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+              <div>
+                <div style={{ fontWeight: 800 }}>{s.reportLabel}</div>
+                <div style={{ fontSize: 13, color: "var(--muted)" }}>{s.frequencyLabel}</div>
+              </div>
+              <span style={{ fontSize: 12, fontWeight: 800, color: s.enabled ? "var(--ok)" : "var(--muted)", background: s.enabled ? "var(--ok-soft)" : "var(--surface-2)", padding: "4px 10px", borderRadius: 20 }}>{s.status}</span>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(160px,1fr))", gap: 10, marginTop: 12, fontSize: 13 }}>
+              <div><div style={{ color: "var(--muted)", fontWeight: 700 }}>Recipients</div>{s.recipients.join(", ") || "—"}</div>
+              <div><div style={{ color: "var(--muted)", fontWeight: 700 }}>Last sent</div>{s.lastSent || "Never"}</div>
+              <div><div style={{ color: "var(--muted)", fontWeight: 700 }}>Next delivery</div>{s.enabled ? s.nextDelivery || "—" : "Paused"}</div>
+              <div><div style={{ color: "var(--muted)", fontWeight: 700 }}>Delivery status</div>{s.lastStatus || "Never sent"}</div>
+            </div>
+            {s.lastError && <div style={{ marginTop: 8, fontSize: 12, color: "var(--crit)" }}>{s.lastError}</div>}
+            {canManage && (
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
+                <button disabled={busy !== ""} onClick={() => sendNow(s.id)} style={{ padding: "8px 12px", borderRadius: 9, border: "none", background: "var(--accent)", color: "#fff", font: "700 12px inherit", cursor: "pointer" }}>Send now</button>
+                <button disabled={busy !== ""} onClick={() => startEdit(s)} style={{ padding: "8px 12px", borderRadius: 9, border: "1px solid var(--border)", background: "var(--surface)", font: "700 12px inherit", cursor: "pointer" }}>Edit schedule</button>
+                <button disabled={busy !== ""} onClick={() => setEnabled(s.id, !s.enabled)} style={{ padding: "8px 12px", borderRadius: 9, border: "1px solid var(--border)", background: "var(--surface)", font: "700 12px inherit", cursor: "pointer" }}>{s.enabled ? "Pause" : "Resume"}</button>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+      {editing && canManage && (
+        <div style={{ marginTop: 16, borderTop: "1px solid var(--border)", paddingTop: 16, display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(180px,1fr))", gap: 12 }}>
+          <label style={labelStyle}>Report type
+            <select value={form.reportType} onChange={(e) => setForm({ ...form, reportType: e.target.value })} style={inputStyle}>
+              <option value="health">Portfolio Health Summary</option>
+              <option value="security">Security Report</option>
+              <option value="expiration">Expiration Report</option>
+              <option value="full">Full Website Health Report</option>
+            </select>
+          </label>
+          <label style={labelStyle}>Frequency
+            <select value={form.frequency} onChange={(e) => setForm({ ...form, frequency: e.target.value })} style={inputStyle}>
+              <option value="DAILY">Daily</option>
+              <option value="WEEKLY">Weekly</option>
+              <option value="CUSTOM">Custom (every 2–30 days)</option>
+            </select>
+          </label>
+          {form.frequency === "WEEKLY" && (
+            <label style={labelStyle}>Day
+              <select value={form.weekday} onChange={(e) => setForm({ ...form, weekday: Number(e.target.value) })} style={inputStyle}>
+                {["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map((d, i) => (
+                  <option key={d} value={i}>{d}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          {form.frequency === "CUSTOM" && (
+            <label style={labelStyle}>Every N days
+              <input type="number" min={2} max={30} value={form.intervalDays} onChange={(e) => setForm({ ...form, intervalDays: Number(e.target.value) })} style={inputStyle} />
+            </label>
+          )}
+          <label style={labelStyle}>Hour
+            <select value={form.hour} onChange={(e) => setForm({ ...form, hour: Number(e.target.value) })} style={inputStyle}>
+              {Array.from({ length: 24 }, (_, i) => <option key={i} value={i}>{String(i).padStart(2, "0")}</option>)}
+            </select>
+          </label>
+          <label style={labelStyle}>Minute
+            <select value={form.minute} onChange={(e) => setForm({ ...form, minute: Number(e.target.value) })} style={inputStyle}>
+              {[0, 15, 30, 45].map((m) => <option key={m} value={m}>{String(m).padStart(2, "0")}</option>)}
+            </select>
+          </label>
+          <label style={labelStyle}>Timezone
+            <select value={form.timezone} onChange={(e) => setForm({ ...form, timezone: e.target.value })} style={inputStyle}>
+              {zones.map((z) => <option key={z} value={z}>{z}</option>)}
+            </select>
+          </label>
+          <label style={{ ...labelStyle, gridColumn: "1 / -1" }}>Recipients
+            <input value={form.recipients} onChange={(e) => setForm({ ...form, recipients: e.target.value })} placeholder="comma-separated emails" style={inputStyle} />
+            <span style={{ fontWeight: 500, color: "var(--muted)" }}>Account: {data.accountEmail}{data.ownerEmail ? ` · Owner: ${data.ownerEmail}` : ""}</span>
+          </label>
+          <div style={{ display: "flex", gap: 8, alignItems: "end" }}>
+            <button disabled={busy !== ""} onClick={() => setEditing(null)} style={{ padding: "10px 14px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--surface)", font: "700 13px inherit", cursor: "pointer" }}>Cancel</button>
+            <button disabled={busy !== ""} onClick={save} style={{ padding: "10px 14px", borderRadius: 10, border: "none", background: "var(--accent)", color: "#fff", font: "700 13px inherit", cursor: "pointer" }}>Save schedule</button>
+          </div>
+        </div>
+      )}
+      {data.recent.length > 0 && (
+        <div style={{ marginTop: 18 }}>
+          <div style={{ fontSize: 13, fontWeight: 800, color: "var(--muted)", textTransform: "uppercase", marginBottom: 8 }}>Delivery history</div>
+          {data.recent.map((l) => (
+            <div key={l.id} style={{ display: "flex", gap: 10, flexWrap: "wrap", padding: "8px 0", borderBottom: "1px solid var(--border)", fontSize: 13 }}>
+              <span style={{ fontWeight: 700 }}>{l.status}</span>
+              <span style={{ color: "var(--muted)" }}>{l.recipient}</span>
+              <span style={{ marginLeft: "auto", color: "var(--muted)" }}>{l.provider || "—"}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ReportsView() {
   const [report, setReport] = useState<{ name: string; summary: string; metrics: { value: string | number; label: string; k: string }[]; issues: { text: string; tag: string; k: string }[] } | null>(null);
   const [key, setKey] = useState("health");
@@ -426,6 +672,7 @@ export function ReportsView() {
           <p style={{ fontSize: 12, color: "var(--muted)", marginTop: 10 }}>CSV and Excel are generated from live monitoring records. Text export is a printable layout (not a designed PDF).</p>
         </div>
       </div>
+      <EmailReportsPanel />
     </div>
   );
 }
