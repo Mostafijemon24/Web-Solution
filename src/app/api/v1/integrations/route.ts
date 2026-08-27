@@ -18,7 +18,7 @@ const CATALOG = [
   { key: "ga4", name: "Google Analytics 4", kind: "OAuth · Traffic" },
   { key: "psi", name: "PageSpeed Insights", kind: "Performance" },
   { key: "cloudflare", name: "Cloudflare", kind: "DNS · SSL · Firewall" },
-  { key: "smtp", name: "SMTP / SendGrid", kind: "Email delivery" },
+  { key: "smtp", name: "SMTP / SendGrid", kind: "SMTP · SendGrid · Gmail" },
   { key: "hosting", name: "Hosting provider", kind: "Renewals · Hostinger API" },
 ];
 
@@ -73,9 +73,27 @@ export async function GET() {
         if (status === STATUS.HEALTHY) detail = "Last API verification succeeded.";
         else if (status === STATUS.CONNECTED) detail = "Connected. Run a test or select a property to finish.";
         else if (status === STATUS.CONNECTING) detail = "Select a property or zone to finish connecting.";
-        else if (status === STATUS.NOT_CONFIGURED) detail = "Not configured.";
+        else if (status === STATUS.NOT_CONFIGURED && g.key === "smtp") {
+          detail = "SendGrid or any SMTP host with username and password, or connect Gmail with Google.";
+        } else if (status === STATUS.NOT_CONFIGURED) detail = "Not configured.";
       }
-      const resources = ((g.configJson as { resources?: { id: string; name: string }[]; zones?: { id: string; name: string }[]; services?: { name: string }[] } | null) || {});
+      const cfg = (g.configJson as {
+        resources?: { id: string; name: string }[];
+        zones?: { id: string; name: string }[];
+        services?: { name: string }[];
+        authType?: string;
+        from?: string;
+        host?: string;
+      } | null) || {};
+      const resources = cfg;
+      if (g.key === "smtp" && (status === STATUS.CONNECTED || status === STATUS.HEALTHY) && !g.lastError) {
+        detail =
+          cfg.authType === "google"
+            ? `Sending through Gmail (Google)${cfg.from ? ` as ${cfg.from}` : ""}. Send a test email to mark delivery as verified.`
+            : cfg.host
+              ? `SMTP connected to ${cfg.host}. Send a test email to mark delivery as verified.`
+              : detail;
+      }
       data.push({
         id: g.id,
         key: g.key,
@@ -89,9 +107,10 @@ export async function GET() {
         lastSyncAt: g.lastSyncAt,
         selectedResource: g.selectedResource,
         needsCredential: needsCredential(g.key, status),
-        needsResource: status === STATUS.CONNECTING,
+        needsResource: status === STATUS.CONNECTING && g.key !== "smtp" && g.key !== "wp",
         oauth: (g.key === "gsc" || g.key === "ga4") && googleLoginConfigured(),
         oauthMissing: (g.key === "gsc" || g.key === "ga4") && !googleLoginConfigured(),
+        authMode: g.key === "smtp" ? (cfg.authType === "google" ? "google" : cfg.authType === "smtp" ? "smtp" : null) : null,
         resources: resources.resources || resources.zones || (resources.services || []).map((s) => ({ id: s.name, name: s.name })),
         fields:
           g.key === "psi"
@@ -204,7 +223,7 @@ export async function POST(req: NextRequest) {
     }
     if (row.key === "gsc" || row.key === "ga4") {
       if (!googleLoginConfigured()) return { ok: false, message: "Google OAuth is not configured (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET)." };
-      return { ok: true, redirect: googleAuthUrl(org, row.key) };
+      return { ok: true, redirect: googleAuthUrl(org, row.key as "gsc" | "ga4") };
     }
     if (row.key === "wp") {
       const staleMs = 15 * 60 * 1000;

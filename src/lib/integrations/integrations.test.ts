@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { scanContent, scanStatus, malwareLabel } from "@/lib/monitoring/malware";
-import { detectTrafficAnomaly } from "@/lib/integrations/google";
+import { detectTrafficAnomaly, isGoogleIntegrationKey, scopesFor } from "@/lib/integrations/google";
+import { isGmailOAuthCreds } from "@/lib/integrations/smtp";
 import { publicStatusLabel, STATUS, isPositiveStatus } from "@/lib/integrations/secrets";
 import { hostingAlertSlot } from "@/lib/monitoring/classify";
 
@@ -30,6 +31,21 @@ describe("integration honesty", () => {
   });
 });
 
+describe("Gmail SMTP OAuth", () => {
+  it("treats smtp as a Google integration with gmail.send, not Search Console", () => {
+    expect(isGoogleIntegrationKey("smtp")).toBe(true);
+    expect(isGoogleIntegrationKey("gsc")).toBe(true);
+    expect(isGoogleIntegrationKey("hosting")).toBe(false);
+    expect(scopesFor("smtp")).toContain("gmail.send");
+    expect(scopesFor("gsc")).not.toContain("gmail.send");
+    expect(scopesFor("ga4")).not.toContain("gmail.send");
+  });
+  it("requires google authType plus refresh token and user", () => {
+    expect(isGmailOAuthCreds({ authType: "google", refreshToken: "rt", user: "ops@example.com" })).toBe(true);
+    expect(isGmailOAuthCreds({ authType: "smtp", host: "smtp.sendgrid.net", user: "apikey", pass: "sg" })).toBe(false);
+    expect(isGmailOAuthCreds({ authType: "google", user: "ops@example.com" })).toBe(false);
+  });
+});
 describe("analytics anomaly", () => {
   it("flags a 50% session drop", () => {
     const a = detectTrafficAnomaly({ sessions: 1000, organic: 400 }, { users: 200, sessions: 400, organic: 100 }, 50, 300);

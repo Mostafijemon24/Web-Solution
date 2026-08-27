@@ -1,21 +1,32 @@
-import nodemailer from "nodemailer";
 import { env } from "../env";
 import { prisma } from "../db";
-import { emailShell, sendEmail } from "../email/mailer";
+import { createMailTransport, emailShell, sendEmail, type SmtpOverride } from "../email/mailer";
 import { EmailDeliveryStatus } from "@prisma/client";
-import { readCreds, STATUS, writeCreds } from "./secrets";
+import { readCreds, replaceCreds, STATUS } from "./secrets";
 
-export type SmtpSettings = {
-  host: string;
-  port: number;
-  secure: boolean;
+export type SmtpSettings = SmtpOverride & {
   user: string;
   pass: string;
   from: string;
 };
 
+export function isGmailOAuthCreds(creds: Record<string, string>) {
+  return creds.authType === "google" && Boolean(creds.refreshToken && creds.user);
+}
+
 export async function orgSmtp(organizationId: string): Promise<SmtpSettings | null> {
   const creds = await readCreds(organizationId, "smtp");
+  if (isGmailOAuthCreds(creds)) {
+    return {
+      host: creds.host || "smtp.gmail.com",
+      port: Number(creds.port || 465),
+      secure: creds.secure !== "false",
+      user: creds.user,
+      pass: "",
+      from: creds.from || creds.user,
+      oauthRefreshToken: creds.refreshToken,
+    };
+  }
   if (creds.host) {
     return {
       host: creds.host,
@@ -38,18 +49,11 @@ export async function orgSmtp(organizationId: string): Promise<SmtpSettings | nu
 }
 
 export async function verifySmtp(settings: SmtpSettings) {
-  const transport = nodemailer.createTransport({
-    host: settings.host,
-    port: settings.port,
-    secure: settings.secure,
-    auth: settings.user ? { user: settings.user, pass: settings.pass } : undefined,
-    connectionTimeout: 12000,
-    greetingTimeout: 12000,
-    socketTimeout: 15000,
-  });
+  const transport = createMailTransport(settings);
   try {
     await transport.verify();
-    return { ok: true as const, detail: `SMTP connection succeeded to ${settings.host}:${settings.port}` };
+    const via = settings.oauthRefreshToken ? "Gmail (Google)" : `${settings.host}:${settings.port}`;
+    return { ok: true as const, detail: `SMTP connection succeeded to ${via}` };
   } catch (err) {
     return { ok: false as const, detail: err instanceof Error ? err.message.slice(0, 280) : "SMTP connection failed" };
   } finally {
@@ -59,7 +63,8 @@ export async function verifySmtp(settings: SmtpSettings) {
 
 export async function connectOrgSmtp(organizationId: string, incoming: Partial<SmtpSettings>) {
   if (incoming.host) {
-    await writeCreds(organizationId, "smtp", {
+    await replaceCreds(organizationId, "smtp", {
+      authType: "smtp",
       host: incoming.host,
       port: String(incoming.port || 587),
       secure: incoming.secure ? "true" : "false",
@@ -83,7 +88,14 @@ export async function connectOrgSmtp(organizationId: string, incoming: Partial<S
       status: result.ok ? STATUS.CONNECTED : STATUS.ERROR,
       lastTestAt: new Date(),
       lastError: result.ok ? null : result.detail,
-      configJson: { host: settings.host, port: settings.port, secure: settings.secure, from: settings.from, user: settings.user ? "configured" : "" },
+      configJson: {
+        authType: settings.oauthRefreshToken ? "google" : "smtp",
+        host: settings.host,
+        port: settings.port,
+        secure: settings.secure,
+        from: settings.from,
+        user: settings.user ? "configured" : "",
+      },
     },
   });
   return { ...result, status: result.ok ? STATUS.CONNECTED : STATUS.ERROR };
@@ -134,4 +146,33 @@ export async function sendTestEmail(organizationId: string, to: string) {
 export async function smtpPublicStatus(organizationId: string) {
   const row = await prisma.integration.findUnique({ where: { organizationId_key: { organizationId, key: "smtp" } } });
   return row?.status || STATUS.NOT_CONFIGURED;
+}
+
+export async function finalizeGmailSmtp(organizationId: string) {
+  const settings = await orgSmtp(organizationId);
+  if (!settings?.oauthRefreshToken) {
+    await prisma.integration.update({
+      where: { organizationId_key: { organizationId, key: "smtp" } },
+      data: { status: STATUS.ERROR, lastError: "Gmail did not finish connecting." },
+    });
+    return { ok: false as const, detail: "Gmail did not finish connecting." };
+  }
+  const result = await verifySmtp(settings);
+  await prisma.integration.update({
+    where: { organizationId_key: { organizationId, key: "smtp" } },
+    data: {
+      status: result.ok ? STATUS.CONNECTED : STATUS.ERROR,
+      lastTestAt: new Date(),
+      lastError: result.ok ? null : result.detail,
+      configJson: {
+        authType: "google",
+        host: settings.host,
+        port: settings.port,
+        secure: settings.secure,
+        from: settings.from,
+        user: "configured",
+      },
+    },
+  });
+  return result;
 }

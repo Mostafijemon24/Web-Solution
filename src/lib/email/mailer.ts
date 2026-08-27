@@ -24,7 +24,34 @@ export type SmtpOverride = {
   user?: string;
   pass?: string;
   from?: string;
+  oauthRefreshToken?: string;
 };
+
+function smtpAuth(smtp: SmtpOverride) {
+  if (smtp.oauthRefreshToken) {
+    const e = env();
+    return {
+      type: "OAuth2" as const,
+      user: smtp.user || "",
+      clientId: e.GOOGLE_CLIENT_ID,
+      clientSecret: e.GOOGLE_CLIENT_SECRET,
+      refreshToken: smtp.oauthRefreshToken,
+    };
+  }
+  return smtp.user ? { user: smtp.user, pass: smtp.pass } : undefined;
+}
+
+export function createMailTransport(smtp: SmtpOverride) {
+  return nodemailer.createTransport({
+    host: smtp.host,
+    port: smtp.port,
+    secure: smtp.secure,
+    auth: smtpAuth(smtp),
+    connectionTimeout: 12000,
+    greetingTimeout: 12000,
+    socketTimeout: 15000,
+  });
+}
 
 export type SendEmailInput = {
   to: string | string[];
@@ -36,14 +63,8 @@ export type SendEmailInput = {
 
 export async function sendEmail(input: SendEmailInput) {
   const e = env();
-  const t = input.smtp
-    ? nodemailer.createTransport({
-        host: input.smtp.host,
-        port: input.smtp.port,
-        secure: input.smtp.secure,
-        auth: input.smtp.user ? { user: input.smtp.user, pass: input.smtp.pass } : undefined,
-      })
-    : getTransport();
+  const owned = Boolean(input.smtp);
+  const t = input.smtp ? createMailTransport(input.smtp) : getTransport();
   const payload = {
     from: input.smtp?.from || e.SMTP_FROM,
     to: Array.isArray(input.to) ? input.to.join(", ") : input.to,
@@ -55,8 +76,12 @@ export async function sendEmail(input: SendEmailInput) {
     console.info("[email:dev]", payload.subject, "→", payload.to);
     return { queued: false, dev: true as const, messageId: undefined as string | undefined, provider: undefined as string | undefined };
   }
-  const info = await t.sendMail(payload);
-  return { queued: true, dev: false as const, messageId: info.messageId, provider: input.smtp?.host || e.SMTP_HOST };
+  try {
+    const info = await t.sendMail(payload);
+    return { queued: true, dev: false as const, messageId: info.messageId, provider: input.smtp?.host || e.SMTP_HOST };
+  } finally {
+    if (owned) t.close();
+  }
 }
 
 export function emailShell(inner: string, accent = "#4f46e5") {

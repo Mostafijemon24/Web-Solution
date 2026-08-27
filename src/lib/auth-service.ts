@@ -83,7 +83,7 @@ export async function createOrganizationForOwner(userId: string, name: string) {
     { key: "ga4", name: "Google Analytics 4", kind: "OAuth · Traffic", status: "not_configured" },
     { key: "psi", name: "PageSpeed Insights", kind: "Performance", status: "not_configured" },
     { key: "cloudflare", name: "Cloudflare", kind: "DNS · SSL · Firewall", status: "not_configured" },
-    { key: "smtp", name: "SMTP / SendGrid", kind: "Email delivery", status: "not_configured" },
+    { key: "smtp", name: "SMTP / SendGrid", kind: "SMTP · SendGrid · Gmail", status: "not_configured" },
     { key: "hosting", name: "Hosting provider", kind: "Renewals · Hostinger API", status: "not_configured" },
   ];
   await prisma.integration.createMany({

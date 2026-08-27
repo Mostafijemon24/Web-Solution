@@ -260,15 +260,18 @@ export function IntegrationsView() {
     needsResource?: boolean;
     oauth?: boolean;
     oauthMissing?: boolean;
+    authMode?: "google" | "smtp" | null;
     resources?: { id: string; name: string }[];
     fields?: string[];
     selectedResource?: string | null;
   }[]>([]);
   const [toast, setToast] = useState("");
+  const [googleOAuth, setGoogleOAuth] = useState(false);
   const [draft, setDraft] = useState<Record<string, Record<string, string>>>({});
   async function reload() {
-    const r = await api<{ data: typeof rows }>("/api/v1/integrations");
+    const r = await api<{ data: typeof rows; googleOAuth?: boolean }>("/api/v1/integrations");
     setRows(r.data);
+    setGoogleOAuth(Boolean(r.googleOAuth));
   }
   useEffect(() => { reload(); }, []);
   const glyph: Record<string, string> = { "WordPress Agent": "❖", "Google Search Console": "🔎", "Google Analytics 4": "📊", "PageSpeed Insights": "⚡", Cloudflare: "🛡", "SMTP / SendGrid": "✉", "Hosting provider": "🖥" };
@@ -298,7 +301,16 @@ export function IntegrationsView() {
                     <input
                       key={field}
                       type={field === "pass" || field === "apiKey" || field === "apiToken" ? "password" : "text"}
-                      placeholder={field === "apiKey" ? "PageSpeed API key" : field === "apiToken" ? "API token" : field}
+                      placeholder={
+                        field === "apiKey" ? "PageSpeed API key"
+                        : field === "apiToken" ? "API token"
+                        : field === "host" ? "smtp.sendgrid.net"
+                        : field === "port" ? "587"
+                        : field === "user" ? "SMTP username"
+                        : field === "pass" ? "SMTP password or API key"
+                        : field === "from" ? "From email"
+                        : field
+                      }
                       value={d[field] || ""}
                       onChange={(e) => setDraft((prev) => ({ ...prev, [g.id]: { ...prev[g.id], [field]: e.target.value } }))}
                       style={inputStyle}
@@ -353,6 +365,21 @@ export function IntegrationsView() {
                 )}
                 {g.key === "wp" && (
                   <a href="/api/v1/plugin" download="web-solution-agent.zip" style={{ padding: "9px 13px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--surface)", font: "700 13px inherit", cursor: "pointer", color: "inherit", textDecoration: "none" }}>Download plugin</a>
+                )}
+                {g.key === "smtp" && !connected && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!googleOAuth) {
+                        setToast("Google OAuth client is not configured on the server.");
+                        return;
+                      }
+                      window.location.href = `/api/v1/integrations/google?key=smtp`;
+                    }}
+                    style={{ padding: "9px 13px", borderRadius: 10, border: "1px solid var(--border)", background: "var(--surface)", font: "700 13px inherit", cursor: "pointer" }}
+                  >
+                    {err && g.authMode === "google" ? "Reconnect with Google" : "Connect with Google"}
+                  </button>
                 )}
                 {g.key === "smtp" && (connected || g.status === "healthy") && (
                   <button onClick={async () => {

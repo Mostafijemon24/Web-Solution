@@ -1,18 +1,28 @@
 import { env } from "../env";
 import { prisma } from "../db";
 import { hmacSign, safeEqual } from "../crypto";
-import { readCreds, STATUS, writeCreds } from "./secrets";
+import { readCreds, replaceCreds, STATUS, writeCreds } from "./secrets";
 
 const GSC_SCOPE = "https://www.googleapis.com/auth/webmasters.readonly";
 const GA_SCOPE = "https://www.googleapis.com/auth/analytics.readonly";
+const GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send";
 const OPENID = "openid email profile";
+
+export const GOOGLE_INTEGRATION_KEYS = ["gsc", "ga4", "smtp"] as const;
+export type GoogleIntegrationKey = (typeof GOOGLE_INTEGRATION_KEYS)[number];
 
 export function googleLoginConfigured() {
   return Boolean(env().GOOGLE_CLIENT_ID && env().GOOGLE_CLIENT_SECRET);
 }
 
-export function scopesFor(key: "gsc" | "ga4") {
-  return key === "gsc" ? `${OPENID} ${GSC_SCOPE}` : `${OPENID} ${GA_SCOPE}`;
+export function isGoogleIntegrationKey(key: string): key is GoogleIntegrationKey {
+  return (GOOGLE_INTEGRATION_KEYS as readonly string[]).includes(key);
+}
+
+export function scopesFor(key: GoogleIntegrationKey) {
+  if (key === "gsc") return `${OPENID} ${GSC_SCOPE}`;
+  if (key === "ga4") return `${OPENID} ${GA_SCOPE}`;
+  return `${OPENID} ${GMAIL_SEND_SCOPE}`;
 }
 
 export function oauthState(organizationId: string, key: string) {
@@ -20,20 +30,20 @@ export function oauthState(organizationId: string, key: string) {
   return `${payload}.${hmacSign(payload)}`;
 }
 
-export function parseOAuthState(state: string): { organizationId: string; key: "gsc" | "ga4" } | null {
+export function parseOAuthState(state: string): { organizationId: string; key: GoogleIntegrationKey } | null {
   const [payload, sig] = state.split(".");
   if (!payload || !sig || !safeEqual(hmacSign(payload), sig)) return null;
   try {
     const data = JSON.parse(Buffer.from(payload, "base64url").toString()) as { organizationId: string; key: string; exp: number };
     if (data.exp < Date.now()) return null;
-    if (data.key !== "gsc" && data.key !== "ga4") return null;
+    if (!isGoogleIntegrationKey(data.key)) return null;
     return { organizationId: data.organizationId, key: data.key };
   } catch {
     return null;
   }
 }
 
-export function googleAuthUrl(organizationId: string, key: "gsc" | "ga4") {
+export function googleAuthUrl(organizationId: string, key: GoogleIntegrationKey) {
   const e = env();
   const u = new URL("https://accounts.google.com/o/oauth2/v2/auth");
   u.searchParams.set("client_id", e.GOOGLE_CLIENT_ID);
@@ -87,7 +97,55 @@ export async function refreshAccess(organizationId: string, key: "gsc" | "ga4") 
   return tokens.access_token;
 }
 
-export async function completeGoogleConnect(organizationId: string, key: "gsc" | "ga4", code: string) {
+async function googleEmail(access: string) {
+  const res = await fetch("https://www.googleapis.com/oauth2/v2/userinfo", { headers: { Authorization: `Bearer ${access}` } });
+  if (!res.ok) return "";
+  const data = (await res.json()) as { email?: string };
+  return data.email || "";
+}
+
+async function completeGmailConnect(
+  organizationId: string,
+  tokens: { access_token: string; refresh_token?: string },
+) {
+  const refreshToken = tokens.refresh_token || (await readCreds(organizationId, "smtp")).refreshToken || "";
+  if (!refreshToken) {
+    await prisma.integration.update({
+      where: { organizationId_key: { organizationId, key: "smtp" } },
+      data: { status: STATUS.ERROR, lastError: "Google did not return a refresh token. Reconnect and grant offline access." },
+    });
+    return { ok: false as const, detail: "Google did not return a refresh token. Reconnect and grant offline access.", resources: [] };
+  }
+  const email = await googleEmail(tokens.access_token);
+  if (!email) {
+    await prisma.integration.update({
+      where: { organizationId_key: { organizationId, key: "smtp" } },
+      data: { status: STATUS.ERROR, lastError: "Google did not return the Gmail address." },
+    });
+    return { ok: false as const, detail: "Google did not return the Gmail address.", resources: [] };
+  }
+  await replaceCreds(organizationId, "smtp", {
+    authType: "google",
+    host: "smtp.gmail.com",
+    port: "465",
+    secure: "true",
+    user: email,
+    from: email,
+    refreshToken,
+  });
+  await prisma.integration.update({
+    where: { organizationId_key: { organizationId, key: "smtp" } },
+    data: {
+      status: STATUS.CONNECTING,
+      lastTestAt: new Date(),
+      lastError: null,
+      configJson: { authType: "google", host: "smtp.gmail.com", from: email, user: "configured" },
+    },
+  });
+  return { ok: true as const, resources: [] as { id: string; name: string }[] };
+}
+
+export async function completeGoogleConnect(organizationId: string, key: GoogleIntegrationKey, code: string) {
   const tokens = await exchangeCode(code);
   if (!tokens.access_token) {
     await prisma.integration.update({
@@ -95,6 +153,9 @@ export async function completeGoogleConnect(organizationId: string, key: "gsc" |
       data: { status: STATUS.ERROR, lastError: tokens.error_description || tokens.error || "Google authorization failed" },
     });
     return { ok: false, detail: tokens.error_description || "Google authorization failed" };
+  }
+  if (key === "smtp") {
+    return completeGmailConnect(organizationId, { access_token: tokens.access_token, refresh_token: tokens.refresh_token });
   }
   await writeCreds(organizationId, key, {
     accessToken: tokens.access_token,

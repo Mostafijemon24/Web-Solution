@@ -13,16 +13,28 @@ export async function readCreds(organizationId: string, key: string): Promise<Cr
   }
 }
 
-export async function writeCreds(organizationId: string, key: string, creds: Creds) {
+function cleanedCreds(creds: Creds): Creds {
   const cleaned: Creds = {};
   for (const [k, v] of Object.entries(creds)) {
     if (v) cleaned[k] = v;
   }
+  return cleaned;
+}
+
+export async function writeCreds(organizationId: string, key: string, creds: Creds) {
   const prev = await readCreds(organizationId, key);
-  const merged = { ...prev, ...cleaned };
+  const merged = { ...prev, ...cleanedCreds(creds) };
   await prisma.integration.update({
     where: { organizationId_key: { organizationId, key } },
     data: { credentialsEnc: encryptSecret(JSON.stringify(merged)) },
+  });
+}
+
+export async function replaceCreds(organizationId: string, key: string, creds: Creds) {
+  const cleaned = cleanedCreds(creds);
+  await prisma.integration.update({
+    where: { organizationId_key: { organizationId, key } },
+    data: { credentialsEnc: Object.keys(cleaned).length ? encryptSecret(JSON.stringify(cleaned)) : null },
   });
 }
 
