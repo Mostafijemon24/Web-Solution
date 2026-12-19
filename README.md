@@ -1,5 +1,5 @@
 <p align="center">
-  <img src=".github/assets/banner.svg" alt="Web Solution — Multi-tenant SaaS to monitor, protect, analyse and manage websites from one platform." width="100%">
+  <img src=".github/assets/banner.jpg" alt="Web Solution — Multi-tenant SaaS to monitor, protect, analyse and manage websites from one platform." width="100%">
 </p>
 
 <h1 align="center">Web Solution</h1>
