@@ -1,4 +1,32 @@
-# Web Solution
+<p align="center">
+  <img src=".github/assets/banner.svg" alt="Web Solution — Multi-tenant SaaS to monitor, protect, analyse and manage websites from one platform." width="100%">
+</p>
+
+<h1 align="center">Web Solution</h1>
+
+<p align="center">
+  <b>Multi-tenant SaaS to monitor, protect, analyse and manage websites from one platform.</b>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Next.js-15-000000?logo=nextdotjs" alt="Next.js 15">
+  <img src="https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white" alt="TypeScript">
+  <img src="https://img.shields.io/badge/Prisma-PostgreSQL-2D3748?logo=prisma" alt="Prisma and PostgreSQL">
+  <img src="https://img.shields.io/badge/worker-node--cron-339933?logo=nodedotjs&logoColor=white" alt="Worker node-cron">
+  <img src="https://img.shields.io/badge/agent-WordPress-21759B?logo=wordpress&logoColor=white" alt="WordPress agent">
+  <img src="https://img.shields.io/badge/tests-Vitest-6E9F18?logo=vitest&logoColor=white" alt="Vitest">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-proprietary-red" alt="Proprietary licence"></a>
+</p>
+
+<p align="center">
+  <a href="#architecture">Architecture</a> ·
+  <a href="#local-development">Local development</a> ·
+  <a href="#monitoring">Monitoring</a> ·
+  <a href="#wordpress-agent">WordPress agent</a> ·
+  <a href="#design-coverage">Design coverage</a>
+</p>
+
+---
 
 Multi-tenant SaaS for monitoring, protecting, analyzing, and managing websites from one platform.
 
@@ -144,3 +172,24 @@ No “Fix Now” buttons. Actions are View Problem / Investigate / Run Check / R
 ## GitHub
 
 `.env`, `node_modules`, `.next`, logs, and `uploads` are gitignored. Do not commit secrets.
+
+## License
+
+Copyright © 2026 Md Mostafijur Rahman. All rights reserved. See [LICENSE](LICENSE).
+
+---
+
+<div align="center">
+
+### Author
+
+**Md Mostafijur Rahman (Mostafij Emon)**<br>
+Lead Website Designer &amp; full-stack developer · Dhaka, Bangladesh
+
+[![Portfolio](https://img.shields.io/badge/Portfolio-mostafijemon.com-0D152C?style=flat-square)](https://mostafijemon.com)
+[![GitHub](https://img.shields.io/badge/GitHub-Mostafijemon24-181717?style=flat-square&logo=github)](https://github.com/Mostafijemon24)
+[![Email](https://img.shields.io/badge/Email-hello%40mostafijemon.com-EA4335?style=flat-square&logo=gmail&logoColor=white)](mailto:hello@mostafijemon.com)
+
+If this project is useful to you, please give it a ⭐. It helps other people find it.
+
+</div>
